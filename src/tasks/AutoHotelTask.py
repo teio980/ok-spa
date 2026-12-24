@@ -8,7 +8,6 @@ from src.diagnostic_log import record_diagnostic
 from src.hotel.adapter import HotelSession
 from src.hotel.engine import HotelEngine
 from src.hotel.vision import HOTEL_LEVELS
-from src.gift_rules import NAMES
 from src.task_control import is_task_cancel
 from src.task_icons import task_icon
 from src.tasks.foreground import ForegroundGuard
@@ -100,21 +99,26 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
                 "the task stops if the level cannot be confirmed."
             ),
             "Team": (
-                "Recommended team to use when the party is empty: First Available "
-                "applies the first enabled suggestion; Recommended 1-3 choose the "
-                "Nth enabled row; Manual stops and asks you to set the party yourself. "
-                "Custom enters an empty party's 自定义编队 page, scans the visible "
-                "cards by their hover preview, then picks the partners listed in "
-                "Custom Team in order, checks the selected avatar slots, and "
-                "registers only after the full party is confirmed. Existing party "
-                "members are never replaced."
+                "What to do when all four party slots are empty. The game builds "
+                "its recommended party rows from the characters currently available "
+                "to the player; they are not fixed presets. First Available applies "
+                "the first enabled recommendation. Recommended 1-3 apply the 1st, "
+                "2nd or 3rd enabled row. Manual stops and asks you to set the party "
+                "yourself. Custom enters the empty party's 自定义编队 page and picks "
+                "the four names in Custom Team in order. Existing party members are "
+                "never replaced."
             ),
             "Custom Team": (
-                "Partners to pick when Team is Custom, in selection order: exactly "
-                "4 distinct names from the visible custom-party roster. The first "
-                "name becomes the main character and the next three become the "
-                "supports. The party must be empty and a requested name missing "
-                "from the visible grid stops without picking anyone."
+                "Used when Team is Custom. Enter partner full names in selection "
+                "order, separated by commas, Chinese commas or spaces. Text is "
+                "saved automatically as you type, and 1 to 4 distinct non-empty "
+                "names may be kept while editing. Starting a custom run requires "
+                "exactly 4: the first is the main character and the next three are "
+                "supports. Names are matched against the visible custom-party "
+                "roster at run time; there is no fixed accepted-name list. An "
+                "invalid entry is marked as not saved without clearing the text, "
+                "and a requested name missing from the visible grid stops before "
+                "any character is picked."
             ),
             "Final Reward": (
                 "Final lodging reward to claim after clearing the last room: "
@@ -140,9 +144,6 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             },
             "Team": {
                 "options": list(_TEAM_MODES),
-            },
-            "Custom Team": {
-                "options_available": list(NAMES),
             },
             "Final Reward": {
                 "options": list(_REWARD_MODES),
@@ -174,16 +175,13 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
         elif key == "Custom Team":
             if not isinstance(value, (list, tuple)):
                 return "Custom Team must be a list of partner names."
-            if len(value) not in (0, 4):
+            if len(value) > 4:
                 return (
-                    "Custom Team must list exactly four partners: one main "
-                    "character and three supports."
+                    "Custom Team must list at most four partners: one main "
+                    "character and up to three supports."
                 )
-            if any(not isinstance(name, str) or name not in NAMES for name in value):
-                return (
-                    "Custom Team must contain four partners, each chosen from "
-                    + ", ".join(NAMES) + "."
-                )
+            if any(not isinstance(name, str) or not name.strip() for name in value):
+                return "Custom Team names must be non-empty text."
             if len(set(value)) != len(value):
                 return "Custom Team must not contain duplicate partners."
         elif key == "Final Reward":

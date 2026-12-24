@@ -19,7 +19,6 @@ from src.camera_control import turn_view
 from src.hotel.combat import HotelCombat
 from src.hotel.custom_team import CustomTeamDriver, CustomTeamError
 from src.hotel import vision
-from src.gift_rules import NAMES
 from src.hotel.vision import (
     FrameView,
     HotelAction,
@@ -257,7 +256,7 @@ class HotelEngine:
         if team == 5 and (
             len(custom_names) != 4
             or len(set(custom_names)) != len(custom_names)
-            or any(not isinstance(name, str) or name not in NAMES for name in custom_names)
+            or any(not isinstance(name, str) or not name.strip() for name in custom_names)
         ):
             raise ValueError("旅馆自定义编队设置无效")
         if not isinstance(resume, bool):

@@ -256,14 +256,14 @@ TASK_SETTINGS: dict[str, dict] = {
             _field(
                 "Team", "推荐队伍", "Recommended team", kind="enum",
                 options=_HOTEL_TEAM_OPTIONS,
-                tip_zh="四槽全空时应用哪个推荐方案，或选择自定义编队按名单选择；手动编队会停止并提示自行编队。",
-                tip_en="Recommended entry when all four slots are empty, or Custom to pick configured names; Manual stops and asks you to set the party.",
+                tip_zh="空队伍时：第一组可用推荐＝游戏推荐列表中第一个可用方案；推荐 1–3＝第 N 个可用方案；手动编队＝停下由你自行编队；自定义编队＝按下方名单自动选人。",
+                tip_en="Empty party: First Available = first enabled row; Recommended 1–3 = Nth enabled row; Manual = set it yourself; Custom = pick listed names.",
             ),
             _field(
-                "Custom Team", "自定义队伍（4 名，按顺序）", "Custom party (4 names, in order)",
+                "Custom Team", "自定义队伍（按顺序）", "Custom party (in order)",
                 kind="list",
-                tip_zh="队伍选自定义编队时使用：以逗号或空格分隔，按顺序填写恰好 4 个角色全名；第 1 名为主控，后 3 名为协战。",
-                tip_en="Used when Team is Custom: exactly four full names separated by commas or spaces, in order; first is controller, next three are supports.",
+                tip_zh="队伍为自定义编队时使用的名单：逗号或空格分隔、边输入边自动保存，可暂存 1–4 个不重复全名，运行时需要 4 名且第 1 名主控、后 3 名协战。",
+                tip_en="Custom party for Team = Custom: typing auto-saves 1–4 names; a run requires 4 unique full names, first main and next three supports.",
             ),
             _field(
                 "Final Reward", "最终住宿激励", "Final lodging reward",
@@ -568,6 +568,7 @@ class CompactTaskSettings(QWidget):
         self.is_empty = False
         self.config_widgets: list[QWidget] = []
         self.controls: dict[str, QWidget] = {}
+        self.list_feedback: dict[str, QLabel] = {}
         self._build_ui()
         self._loading = False
         self.update_config()
@@ -629,6 +630,17 @@ class CompactTaskSettings(QWidget):
                     )
                 elif kind == "list":
                     widget = QLineEdit(self)
+                    widget.setPlaceholderText(
+                        _tr(
+                            "例如：角色A，角色B，角色C，角色D",
+                            "For example: Partner A, Partner B, Partner C, Partner D",
+                        )
+                    )
+                    widget.textChanged.connect(
+                        lambda _text, key=key, widget=widget: self._commit_list(
+                            key, widget
+                        )
+                    )
                     widget.editingFinished.connect(
                         lambda key=key, widget=widget: self._commit_list(key, widget)
                     )
@@ -663,7 +675,21 @@ class CompactTaskSettings(QWidget):
                 title_layout.addStretch(1)
                 cue.bind(title_row, title, widget)
                 title.setBuddy(widget)
-                form.addRow(title_row, widget)
+                if kind == "list":
+                    field_box = QWidget(self)
+                    field_layout = QVBoxLayout(field_box)
+                    field_layout.setContentsMargins(0, 0, 0, 0)
+                    field_layout.setSpacing(2)
+                    field_layout.addWidget(widget)
+                    feedback = QLabel("", field_box)
+                    feedback.setObjectName(self._object_name(key) + "Feedback")
+                    feedback.setWordWrap(True)
+                    feedback.setVisible(False)
+                    field_layout.addWidget(feedback)
+                    self.list_feedback[key] = feedback
+                    form.addRow(title_row, field_box)
+                else:
+                    form.addRow(title_row, widget)
             self.controls[key] = widget
 
         note = self._schema["note_zh"] if self._is_zh() else self._schema["note_en"]
@@ -809,6 +835,14 @@ class CompactTaskSettings(QWidget):
                         widget.setValue(self._number(spec, value))
                 finally:
                     del blocker
+                if spec["kind"] == "list":
+                    self._show_list_feedback(
+                        key,
+                        [str(part) for part in value]
+                        if isinstance(value, (list, tuple))
+                        else [],
+                        None,
+                    )
         finally:
             self._loading = was_loading
 
@@ -843,18 +877,56 @@ class CompactTaskSettings(QWidget):
             part for part in re.split(r"[\s,，、;；]+", widget.text().strip())
             if part
         ]
+        error = None
+        if len(parts) > 4:
+            error = _tr(
+                "最多填写 4 名角色：1 名主控 + 最多 3 名协战。",
+                "Enter at most 4 partners: one main character and up to three supports.",
+            )
+        elif len(set(parts)) != len(parts):
+            error = _tr(
+                "角色名不能重复，请删除重复项。",
+                "Partner names must not repeat.",
+            )
         validator = getattr(self._task, "validate_config", None)
-        if callable(validator) and validator(key, parts):
-            blocker = QSignalBlocker(widget)
-            try:
-                current = self._config_value(key, [])
-                widget.setText(
-                    "，".join(current) if isinstance(current, (list, tuple)) else ""
-                )
-            finally:
-                del blocker
+        if error is None and callable(validator):
+            error = validator(key, parts)
+        if error is not None:
+            self._show_list_feedback(key, parts, str(error))
             return
         self._commit(key, parts)
+        self._show_list_feedback(key, parts, None)
+
+    def _show_list_feedback(
+        self, key: str, parts: list[str], error: str | None
+    ) -> None:
+        label = self.list_feedback.get(key)
+        if label is None:
+            return
+        zh = self._is_zh()
+        if error is not None:
+            text = f"{_tr('未保存：', 'Not saved: ')}{error}"
+            label.setStyleSheet("color: #ff8a8a;")
+        elif not parts:
+            text = _tr(
+                "尚未填写；运行时需要 4 名：1 名主控 + 3 名协战。",
+                "Nothing entered yet; a run needs 4 partners: one main and three supports.",
+            )
+            label.setStyleSheet("color: #e6c07b;")
+        elif len(parts) < 4:
+            text = _tr(
+                f"已自动保存 {len(parts)}/4，还差 {4 - len(parts)} 名。",
+                f"Saved automatically: {len(parts)}/4; {4 - len(parts)} more needed.",
+            )
+            label.setStyleSheet("color: #e6c07b;")
+        else:
+            text = _tr(
+                "已自动保存 4/4：第 1 名为主控，后 3 名为协战。",
+                "Saved automatically 4/4: the first is the main character, the next three are supports.",
+            )
+            label.setStyleSheet("color: #7fd6a4;")
+        label.setText(text)
+        label.setVisible(True)
 
 
 class TrainingTaskSettings(QWidget):

@@ -287,6 +287,32 @@ class TestCustomTeamDriver(TestCase):
             driver.run()
         self.assertEqual(len(session.clicks), 2)
 
+    def test_accepts_roster_names_outside_the_gift_name_list(self):
+        targets = ("怵霞", "阿紫", "小八", "蓝舌")
+        cells = {}
+        for index, name in enumerate(targets):
+            cells[(COLS[index], ROWS[index])] = name
+
+        class NamedSession(FakeSession):
+            def click(self, x, y):
+                self.clicks.append((x, y))
+                self.selected.append(cells[(x, y)])
+                self._paint()
+
+        def read():
+            preview = None
+            if self_hovered := getattr(session, "hovered", None):
+                preview = cells.get(self_hovered)
+            count = len(session.selected)
+            stage = "initial" if count == 0 else "choosing" if count < 4 else "complete"
+            return _state_words(stage, preview, tuple(session.selected))
+
+        session = NamedSession()
+        driver = CustomTeamDriver(session, targets, reader=read)
+        self.assertEqual(driver.run(), targets)
+        self.assertEqual(tuple(session.selected), targets)
+        self.assertEqual(len(session.moves), 16 + 4)
+
 
 class EngineSession:
     def __init__(self):
@@ -321,11 +347,11 @@ class TestEngineCustomTeam(TestCase):
         )
         return session, engine, driver
 
-    def test_validation_requires_four_distinct_known_names_for_custom(self):
+    def test_validation_requires_four_distinct_nonempty_names_for_custom(self):
         session = EngineSession()
         invalid = (
             (), (TARGETS[0],), TARGETS[:3], TARGETS + (GRID[0],),
-            (GRID[4], GRID[4], GRID[7], GRID[8]), ("未知",) + TARGETS[1:],
+            (GRID[4], GRID[4], GRID[7], GRID[8]), ("",) + TARGETS[1:],
             "法索",
         )
         for names in invalid:
@@ -333,6 +359,10 @@ class TestEngineCustomTeam(TestCase):
                 HotelEngine(session, team=5, custom_team=names)
         self.assertEqual(
             HotelEngine(session, team=4, custom_team=(GRID[4],)).custom_team, ()
+        )
+        self.assertEqual(
+            HotelEngine(session, team=5, custom_team=("未知",) + TARGETS[1:]).custom_team,
+            ("未知",) + TARGETS[1:],
         )
 
     def test_requires_the_page_to_be_opened_by_this_run(self):
@@ -397,11 +427,16 @@ class TestTaskCustomTeam(TestCase):
     def test_config_exposes_custom_options_and_validates_names(self):
         task = self._task()
         self.assertIn("Custom", task.config_type["Team"]["options"])
-        self.assertEqual(task.config_type["Custom Team"]["options_available"], list(NAMES))
+        self.assertNotIn("Custom Team", task.config_type)
         self.assertIsNone(task.validate_config("Team", "Custom"))
         self.assertIsNone(task.validate_config("Custom Team", []))
         self.assertIsNone(task.validate_config("Custom Team", list(TARGETS)))
-        for value in ("法索", ["未知"], ["法索", "法索"], ["法索"] * 5, None):
+        for partial in (["未知"], ["怵霞", "阿紫", "小八"], list(TARGETS)):
+            with self.subTest(partial=partial):
+                self.assertIsNone(task.validate_config("Custom Team", partial))
+        for value in (
+            "法索", [""], ["法索", "  "], ["法索", "法索"], ["法索"] * 5, None,
+        ):
             with self.subTest(value=value):
                 self.assertIsNotNone(task.validate_config("Custom Team", value))
 
@@ -427,4 +462,3 @@ class TestTaskCustomTeam(TestCase):
                     patch("src.tasks.AutoHotelTask.record_diagnostic"):
                 self.assertFalse(task.run())
             session_cls.assert_not_called()
-            self.assertIn("exactly four partners", task.log_warning.call_args.args[0])

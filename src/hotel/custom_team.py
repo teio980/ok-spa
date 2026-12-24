@@ -217,6 +217,15 @@ class CustomTeamDriver:
     def _frame(self):
         return self._screen() if self._screen is not None else self.session.screen()
 
+    def _preview(self, words) -> str | None:
+        """Resolve the preview against this run's names, including non-gift characters."""
+        ws = clean_words(words)
+        right = _box_text(ws, ROSTER_RIGHT_NAME_BOX) + _box_text(ws, ROSTER_PREVIEW_BOX)
+        for name in self.names:
+            if name and name in right:
+                return name
+        return preview_name(words)
+
     def _hover(self, x: int, y: int, deadline: float, accept) -> tuple[RosterWord, ...]:
         if self._move_call is not None:
             self._move_call(x, y)
@@ -264,9 +273,9 @@ class CustomTeamDriver:
                         "自定义编队：识别角色超时，已停止（未选择任何角色）。"
                     )
                 words = self._hover(
-                    x, y, deadline, lambda ws: preview_name(ws) is not None,
+                    x, y, deadline, lambda ws: self._preview(ws) is not None,
                 )
-                name = preview_name(words)
+                name = self._preview(words)
                 if name is not None:
                     found[name] = (row, column)
         missing = [name for name in self.names if name not in found]
@@ -284,9 +293,9 @@ class CustomTeamDriver:
             row, column = found[name]
             x, y = GRID_COLUMN_CENTERS[column], GRID_ROW_CENTERS[row]
             words = self._hover(
-                x, y, deadline, lambda ws: preview_name(ws) == name,
+                x, y, deadline, lambda ws: self._preview(ws) == name,
             )
-            if preview_name(words) != name:
+            if self._preview(words) != name:
                 raise CustomTeamError(
                     f"自定义编队：悬停预览不是 {name}，已停止（未点击该角色）。"
                 )
