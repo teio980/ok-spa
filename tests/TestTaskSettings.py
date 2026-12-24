@@ -251,6 +251,11 @@ class TestTaskSettingsPanel(unittest.TestCase):
                         widget.setText('ctrl')
                         widget.editingFinished.emit()
                         expected = 'ctrl'
+                    elif spec['kind'] == 'list':
+                        names = __import__('src.gift_rules', fromlist=['NAMES']).NAMES
+                        expected = list(names)[:4]
+                        widget.setText('，'.join(expected))
+                        widget.editingFinished.emit()
                     else:
                         expected = spec['minimum'] if original != spec['minimum'] else spec['minimum'] + spec['step']
                         widget.setValue(expected)

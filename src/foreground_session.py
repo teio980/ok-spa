@@ -100,6 +100,22 @@ class ForegroundSession:
         if delay is not None:
             self.sleep(max(0.0, float(delay)))
 
+    def move(self, x, y):
+        """Move the foreground cursor to a reference-frame point without clicking."""
+        self._ensure_running()
+        relative_x, relative_y = map_reference_point(
+            x, y, (REF_WIDTH, REF_HEIGHT), self._frame_geometry)
+        self.task.move_relative(relative_x, relative_y)
+        self._ensure_running()
+
+    def scroll(self, x, y, count):
+        """Send wheel ticks at a reference-frame point through the foreground task."""
+        self._ensure_running()
+        relative_x, relative_y = map_reference_point(
+            x, y, (REF_WIDTH, REF_HEIGHT), self._frame_geometry)
+        self.task.scroll_relative(relative_x, relative_y, int(count))
+        self._ensure_running()
+
     def press(self, name):
         self._ensure_running()
         self.task.send_key(name, down_time=self.KEY_DOWN_TIME, after_sleep=0.08)

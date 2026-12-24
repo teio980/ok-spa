@@ -7,6 +7,8 @@ source of settings or perform any game actions themselves.
 """
 from __future__ import annotations
 
+import re
+
 from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -128,6 +130,7 @@ _HOTEL_TEAM_OPTIONS = (
     ("Recommended 2", "推荐队伍 2", "Recommended 2"),
     ("Recommended 3", "推荐队伍 3", "Recommended 3"),
     ("Manual", "手动编队", "Manual"),
+    ("Custom", "自定义编队", "Custom"),
 )
 
 _HOTEL_REWARD_OPTIONS = (
@@ -229,8 +232,8 @@ TASK_SETTINGS: dict[str, dict] = {
         "note_en": "Running the shop consumes service opportunities. A zero claim limit stops before collecting rewards.",
     },
     "AutoHotelTask": {
-        "summary_zh": "从大世界按 F2 打开待办事项，切到希尔伯特旅馆页签并点击旅馆卡片，在入口按 F 进入；按所选关卡、难度和推荐队伍登记入住，逐房间战斗并在最终住宿激励中按设置领取双倍、单倍或放弃，随后从结算页退出；也可在房间或战斗中途接管当前对局。",
-        "summary_en": "Opens 待办事项 from the open-world HUD with F2, switches to the 希尔伯特旅馆 tab, clicks the hotel card, and presses F at the entrance; registers with the chosen level, difficulty, and recommended team, clears the rooms in simplified combat, claims the configured double, single, or declined final lodging reward, and exits from the settlement summary; it can also resume an active room or battle from the top-left HUD.",
+        "summary_zh": "从大世界按 F2 打开待办事项，切到希尔伯特旅馆页签并点击旅馆卡片，在入口按 F 进入；按所选关卡、难度和队伍（含一名主控加三名协战的自定义编队）登记入住，逐房间战斗并在最终住宿激励中按设置领取双倍、单倍或放弃，随后从结算页退出；也可在房间或战斗中途接管当前对局。",
+        "summary_en": "Opens 待办事项 from the open-world HUD with F2, switches to the 希尔伯特旅馆 tab, clicks the hotel card, and presses F at the entrance; registers with the chosen level, difficulty, and party (including a custom party of one controller and three supports), clears the rooms in simplified combat, claims the configured double, single, or declined final lodging reward, and exits from the settlement summary; it can also resume an active room or battle from the top-left HUD.",
         "fields": (
             _field(
                 "Level", "旅馆关卡", "Hotel level", kind="enum",
@@ -253,8 +256,14 @@ TASK_SETTINGS: dict[str, dict] = {
             _field(
                 "Team", "推荐队伍", "Recommended team", kind="enum",
                 options=_HOTEL_TEAM_OPTIONS,
-                tip_zh="四槽全空时应用哪个推荐方案；手动编队会在空阵容时停止并提示自行编队。",
-                tip_en="Recommended entry to apply when all four party slots are empty; Manual stops and asks you to set the party yourself.",
+                tip_zh="四槽全空时应用哪个推荐方案，或选择自定义编队按名单选择；手动编队会停止并提示自行编队。",
+                tip_en="Recommended entry when all four slots are empty, or Custom to pick configured names; Manual stops and asks you to set the party.",
+            ),
+            _field(
+                "Custom Team", "自定义队伍（4 名，按顺序）", "Custom party (4 names, in order)",
+                kind="list",
+                tip_zh="队伍选自定义编队时使用：以逗号或空格分隔，按顺序填写恰好 4 个角色全名；第 1 名为主控，后 3 名为协战。",
+                tip_en="Used when Team is Custom: exactly four full names separated by commas or spaces, in order; first is controller, next three are supports.",
             ),
             _field(
                 "Final Reward", "最终住宿激励", "Final lodging reward",
@@ -618,6 +627,11 @@ class CompactTaskSettings(QWidget):
                     widget.editingFinished.connect(
                         lambda key=key, widget=widget: self._commit_text(key, widget)
                     )
+                elif kind == "list":
+                    widget = QLineEdit(self)
+                    widget.editingFinished.connect(
+                        lambda key=key, widget=widget: self._commit_list(key, widget)
+                    )
                 else:
                     widget = NumberBox(
                         self._number(spec, spec["minimum"]),
@@ -787,6 +801,10 @@ class CompactTaskSettings(QWidget):
                         widget.setCurrentIndex(index)
                     elif spec["kind"] == "text":
                         widget.setText("" if value is None else str(value))
+                    elif spec["kind"] == "list":
+                        widget.setText(
+                            "，".join(value) if isinstance(value, (list, tuple)) else ""
+                        )
                     else:
                         widget.setValue(self._number(spec, value))
                 finally:
@@ -817,6 +835,26 @@ class CompactTaskSettings(QWidget):
                 del blocker
             return
         self._commit(key, candidate)
+
+    def _commit_list(self, key: str, widget: QLineEdit) -> None:
+        if self._loading:
+            return
+        parts = [
+            part for part in re.split(r"[\s,，、;；]+", widget.text().strip())
+            if part
+        ]
+        validator = getattr(self._task, "validate_config", None)
+        if callable(validator) and validator(key, parts):
+            blocker = QSignalBlocker(widget)
+            try:
+                current = self._config_value(key, [])
+                widget.setText(
+                    "，".join(current) if isinstance(current, (list, tuple)) else ""
+                )
+            finally:
+                del blocker
+            return
+        self._commit(key, parts)
 
 
 class TrainingTaskSettings(QWidget):

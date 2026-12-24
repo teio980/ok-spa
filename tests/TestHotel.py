@@ -650,6 +650,21 @@ class TestHotelVision(unittest.TestCase):
             "登记入住难度I",
         )
 
+    def test_custom_team_enters_custom_party_from_empty_party(self):
+        empty = registration_view(
+            selected="I", button="配置阵容", team_empty=True,
+        )
+        action = vision.registration_action(empty, mode="lowest", team=5)
+        self.assertEqual(action.kind, "click")
+        self.assertEqual(action.label, "进入自定义编队")
+        self.assertEqual(action.point, vision.REGISTER_BUTTON_CLICK)
+        self.assertEqual(action.tier, "I")
+        occupied = registration_view(selected="I", button="配置阵容")
+        self.assertEqual(
+            vision.registration_action(occupied, mode="lowest", team=5).kind,
+            "stop",
+        )
+
     def test_entry_action_selects_configured_lobby_level(self):
         target = vision.HOTEL_LEVELS[1]
         word = OcrWord(target, x=1300, y=880, width=160, height=40)
@@ -5368,6 +5383,7 @@ class TestAutoHotelTask(unittest.TestCase):
             "Tier Offset": 1,
             "Level": "Current Level",
             "Team": "First Available",
+            "Custom Team": [],
             "Final Reward": "Double (x120)",
             "Resume Current Run": True,
         })
@@ -5390,7 +5406,7 @@ class TestAutoHotelTask(unittest.TestCase):
             task.config_type["Team"]["options"],
             [
                 "First Available", "Recommended 1", "Recommended 2",
-                "Recommended 3", "Manual",
+                "Recommended 3", "Manual", "Custom",
             ],
         )
         self.assertEqual(
@@ -5413,8 +5429,8 @@ class TestAutoHotelTask(unittest.TestCase):
         ):
             self.assertIsNone(task.validate_config("Level", value))
         for value in (
-            "First Available", "Recommended 1", "Recommended 2",
-            "Recommended 3", "Manual",
+                "First Available", "Recommended 1", "Recommended 2",
+                "Recommended 3", "Manual", "Custom",
         ):
             self.assertIsNone(task.validate_config("Team", value))
         for value in ("Double (x120)", "Single (x60)", "Decline (Free)"):
@@ -5449,7 +5465,7 @@ class TestAutoHotelTask(unittest.TestCase):
         session_cls.assert_called_once_with(task)
         engine_cls.assert_called_once_with(
             session_cls.return_value, mode="highest_minus_1", offset=2,
-            level="", team=0, hit_factory=make_hit, resume=True,
+            level="", team=0, custom_team=(), hit_factory=make_hit, resume=True,
             reward="double",
         )
         session_cls.return_value.close.assert_called_once()
@@ -5479,7 +5495,7 @@ class TestAutoHotelTask(unittest.TestCase):
             self.assertFalse(task.run())
         engine_cls.assert_called_once_with(
             session_cls.return_value, mode="III", offset=1,
-            level=HOTEL_LEVELS[1], team=2, hit_factory=make_hit, resume=True,
+            level=HOTEL_LEVELS[1], team=2, custom_team=(), hit_factory=make_hit, resume=True,
             reward="double",
         )
 
@@ -5497,7 +5513,7 @@ class TestAutoHotelTask(unittest.TestCase):
             self.assertTrue(task.run())
         engine_cls.assert_called_once_with(
             session_cls.return_value, mode="lowest", offset=1,
-            level="", team=0, hit_factory=make_hit, resume=True,
+            level="", team=0, custom_team=(), hit_factory=make_hit, resume=True,
             reward="single",
         )
         self.assertEqual(diagnostic.call_args.kwargs["reward"], "single")
@@ -5507,7 +5523,7 @@ class TestAutoHotelTask(unittest.TestCase):
             ("Level", "Glory", "Level must be Current Level, Glory Years, "
              "Whispers and Secrets, or Modern Times."),
             ("Team", "Recommended 4", "Team must be First Available, "
-             "Recommended 1, Recommended 2, Recommended 3, or Manual."),
+             "Recommended 1, Recommended 2, Recommended 3, Manual, or Custom."),
             ("Final Reward", "Double", "Final Reward must be Double (x120), "
              "Single (x60), or Decline (Free)."),
         )

@@ -17,7 +17,9 @@ from dataclasses import dataclass
 from src.battle_vision import find_combat_hud
 from src.camera_control import turn_view
 from src.hotel.combat import HotelCombat
+from src.hotel.custom_team import CustomTeamDriver, CustomTeamError
 from src.hotel import vision
+from src.gift_rules import NAMES
 from src.hotel.vision import (
     FrameView,
     HotelAction,
@@ -99,6 +101,8 @@ MAX_EXIT_CLICKS = 3
 MAX_SHOP_EXITS = 3
 HOME_CONFIRM_FRAMES = 2
 TEAM_SETUP_TIMEOUT_SECONDS = 4.0
+CUSTOM_TEAM_TIMEOUT_SECONDS = 150.0
+CUSTOM_TEAM_REGISTER_TIMEOUT_SECONDS = 20.0
 LEVEL_SWITCH_TIMEOUT_SECONDS = 6.0
 TIER_MISMATCH_FRAMES = 3
 # When the task is started in the middle of a run, give the small top-left HUD
@@ -232,6 +236,8 @@ class HotelEngine:
         offset: int = 1,
         level: str = "",
         team: int = 0,
+        custom_team=(),
+        custom_team_driver=None,
         reader=None,
         hit_factory=None,
         clock=None,
@@ -243,8 +249,17 @@ class HotelEngine:
             raise ValueError("旅馆难度模式无效")
         if level not in ("", *vision.HOTEL_LEVELS):
             raise ValueError("旅馆关卡设置无效")
-        if type(team) is not int or team not in (0, 1, 2, 3, 4):
+        if type(team) is not int or team not in (0, 1, 2, 3, 4, 5):
             raise ValueError("旅馆队伍设置无效")
+        custom_names = () if team != 5 else tuple(custom_team) if (
+            isinstance(custom_team, (list, tuple))
+        ) else ()
+        if team == 5 and (
+            len(custom_names) != 4
+            or len(set(custom_names)) != len(custom_names)
+            or any(not isinstance(name, str) or name not in NAMES for name in custom_names)
+        ):
+            raise ValueError("旅馆自定义编队设置无效")
         if not isinstance(resume, bool):
             raise ValueError("旅馆中途继续设置无效")
         if reward not in ("double", "single", "decline"):
@@ -254,6 +269,8 @@ class HotelEngine:
         self.offset = offset
         self.level = level
         self.team = team
+        self.custom_team = custom_names
+        self.custom_team_driver = custom_team_driver
         self.resume = resume
         self.reward = reward
         self.resumed = False
@@ -331,6 +348,10 @@ class HotelEngine:
         self._team_tab_at = None
         self._team_apply_at = None
         self._team_apply_clicks = 0
+        self._custom_team_entered_at = None
+        self._custom_team_ready = False
+        self._custom_team_ready_at = None
+        self._custom_team_tier = None
         self._level_back_at = None
         self._tier_mismatch = None
         self._tier_mismatch_frames = 0
@@ -421,6 +442,10 @@ class HotelEngine:
         self._team_tab_at = None
         self._team_apply_at = None
         self._team_apply_clicks = 0
+        self._custom_team_entered_at = None
+        self._custom_team_ready = False
+        self._custom_team_ready_at = None
+        self._custom_team_tier = None
         self._training_panel_at = None
         self._training_panel_presses = 0
         self._training_tab_at = None
@@ -701,6 +726,16 @@ class HotelEngine:
             if action.point is None:
                 return self._stop("旅馆点击目标缺失，已停止")
             self.session.click(*action.point)
+        elif kind == "custom_team":
+            try:
+                driver = self.custom_team_driver or CustomTeamDriver(
+                    self.session, self.custom_team, clock=self.clock,
+                )
+                driver.run()
+            except CustomTeamError as exc:
+                return self._stop(str(exc))
+            self._custom_team_ready = True
+            self._custom_team_ready_at = self.clock()
         elif kind == "press":
             if not action.key:
                 return self._stop("旅馆按键目标缺失，已停止")
@@ -744,6 +779,11 @@ class HotelEngine:
                 self._card_select_at = now
             elif action.label == "打开推荐搭档":
                 self._team_tab_at = now
+            elif action.label == "进入自定义编队":
+                self._custom_team_entered_at = now
+                self._custom_team_ready = False
+                self._custom_team_ready_at = None
+                self._custom_team_tier = action.tier
             elif action.label == "选择希尔伯特旅馆页签":
                 self._training_tab_at = now
                 self._training_tab_clicks += 1
@@ -1538,6 +1578,60 @@ class HotelEngine:
             return None
         return None
 
+    def _custom_team_step(self, view: FrameView, now: float) -> HotelAction | None:
+        """Handle the custom-party roster only when this run opened it."""
+        stage = vision.roster_stage_from_view(view)
+        if stage == "other":
+            return None
+        if self.team != 5:
+            return HotelAction(
+                "stop",
+                "当前停留在角色选择页，但队伍设置不是自定义编队，已停止（未选择角色）。",
+            )
+        if self._custom_team_entered_at is None:
+            return HotelAction(
+                "stop",
+                "当前停留在角色选择页，并非由本任务打开，已停止（未选择角色）。",
+            )
+        if not self._custom_team_ready:
+            if now - self._custom_team_entered_at >= CUSTOM_TEAM_TIMEOUT_SECONDS:
+                return HotelAction(
+                    "stop",
+                    "进入自定义编队后角色选择页未完成，已停止（未登记入住）。",
+                )
+            return HotelAction("custom_team", "自定义编队：选择角色")
+        tier = self._custom_team_tier
+        if not tier:
+            return HotelAction(
+                "stop", "自定义编队缺少目标难度，已停止（未登记入住）。",
+            )
+        register = vision.roster_register_action(view, tier=tier)
+        if register is not None:
+            if self.register_sent:
+                if self._register_clicked_at is None:
+                    self._known_wait = True
+                    return None
+                elapsed = now - self._register_clicked_at
+                if elapsed < REGISTER_RETRY_SECONDS:
+                    self._known_wait = True
+                    return None
+                if self._register_clicks >= MAX_REGISTER_CLICKS:
+                    return HotelAction(
+                        "stop",
+                        "登记入住连续点击后角色选择页仍未切换，已停止（未登记入住）。",
+                    )
+                self.register_sent = False
+            return register
+        if self._custom_team_ready_at is None:
+            self._custom_team_ready_at = now
+        if now - self._custom_team_ready_at >= CUSTOM_TEAM_REGISTER_TIMEOUT_SECONDS:
+            return HotelAction(
+                "stop",
+                "自定义编队完成后登记入住按钮未就绪，已停止（未登记入住）。",
+            )
+        self._known_wait = True
+        return None
+
     def _next_action(self, view: FrameView, frame) -> HotelAction | None:
         self._known_wait = False
         self._pending_card_title = None
@@ -1561,6 +1655,12 @@ class HotelEngine:
         # talent can open it before registration or the first room, and a
         # single reward can show several cards in a row; always handle it
         # before room/registration/battle logic.
+        custom = self._custom_team_step(view, now)
+        if custom is not None:
+            return custom
+        if self._known_wait:
+            return None
+
         card = self._card_step(view, now)
         if card is not None:
             return card

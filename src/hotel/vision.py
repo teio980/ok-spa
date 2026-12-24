@@ -17,6 +17,10 @@ import cv2
 import numpy as np
 
 from src.keybindings import key_for
+from src.hotel.custom_team import (
+    ROSTER_CAPTION_BOX,
+    roster_stage,
+)
 
 HOTEL = "希尔伯特旅馆"
 LAYER = "辉煌岁月层级"
@@ -576,6 +580,10 @@ def registration_action(
                 "stop",
                 "当前阵容为空且设置为手动编队，已停止（未入住）。",
             )
+        if team == 5:
+            return HotelAction(
+                "click", "进入自定义编队", REGISTER_BUTTON_CLICK, tier=wanted,
+            )
         if not _recommended_tab_visible(view):
             return HotelAction(
                 "stop",
@@ -586,6 +594,32 @@ def registration_action(
         )
     return HotelAction(
         "click", f"登记入住难度{wanted}", REGISTER_BUTTON_CLICK, tier=wanted,
+    )
+
+
+def roster_stage_from_view(view: FrameView) -> str:
+    """Classify the custom party page from one full-reference OCR pass."""
+    words = view.locate((0, 0, 1920, 1080), scale=1, threshold=.72)
+    return roster_stage(words, frame=view.frame)
+
+
+def roster_register_action(view: FrameView, *, tier: str) -> HotelAction | None:
+    """Confirm the completed custom party and press its gold register button."""
+    if not tier or roster_stage_from_view(view) != "complete":
+        return None
+    caption = "".join(word.text for word in view.locate(
+        ROSTER_CAPTION_BOX, scale=1, threshold=.72,
+    ))
+    if "登记入住" not in caption:
+        return None
+    frame = view.frame
+    for wing in REGISTER_BUTTON_WINGS:
+        l, t, r, b = wing
+        patch = frame[t:b, l:r, :3]
+        if (patch.min(axis=2) > 116).mean() < .70 or patch[:, :, 1].mean() < 160:
+            return None
+    return HotelAction(
+        "click", f"登记入住难度{tier}", REGISTER_BUTTON_CLICK, tier=tier,
     )
 
 
