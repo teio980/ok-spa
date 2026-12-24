@@ -141,6 +141,7 @@ config = {
         ['src.tasks.AutoCardGameTask', 'AutoCardGameTask'],
         ['src.tasks.AutoCoffeeTask', 'AutoCoffeeTask'],
         ['src.tasks.AutoHotelTask', 'AutoHotelTask'],
+        ['src.tasks.AutoBountyTask', 'AutoBountyTask'],
         ['src.tasks.TaskProfileTask', 'TaskProfileTask'],
         ['src.tasks.DailyAssistanceTask', 'DailyAssistanceTask'],
     ],

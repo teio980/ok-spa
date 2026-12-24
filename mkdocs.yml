@@ -43,6 +43,7 @@ nav:
       - 红藤卡牌: cardgame.md
       - 希尔伯特旅馆: hotel.md
       - 自动兑换兑换码: redeem.md
+      - 自动悬赏: bounty.md
       - 抽卡分析: gacha.md
       - 多账号（可选）: accounts.md
       - 常见问题: faq.md
@@ -58,6 +59,7 @@ nav:
       - Redvine Card Game: en/cardgame.md
       - Hilbert Hotel: en/hotel.md
       - Auto Redeem Codes: en/redeem.md
+      - Auto Bounty: en/bounty.md
       - Gacha Analysis: en/gacha.md
       - Accounts (Optional): en/accounts.md
       - FAQ: en/faq.md
