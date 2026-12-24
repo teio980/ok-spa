@@ -36,6 +36,8 @@ class TestTaskSettingsPanel(unittest.TestCase):
             'Training Dungeon Category', 'Training Mode', 'Training Runs',
             'Training Claim Multiplier', 'Training Reserved Stamina',
             'Training Combat Timeout (s)', 'Training Queue Enabled', 'Training Queue',
+            'Training Total Stamina Budget', 'Allow Stamina Item Use',
+            'Training Stabilizer Limit',
         }
         # One key per dungeon category stores the selected dungeon when that
         # category is chosen; DailyTrainingOptions edits exactly these keys.

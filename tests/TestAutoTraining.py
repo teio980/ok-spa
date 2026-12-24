@@ -2798,6 +2798,8 @@ class TestAutoTrainingTask(unittest.TestCase):
             "Training Claim Multiplier", "Training Reserved Stamina",
             "Training Combat Timeout (s)", training_queue.TRAINING_QUEUE_ENABLED,
             training_queue.TRAINING_QUEUE,
+            "Training Total Stamina Budget", "Allow Stamina Item Use",
+            "Training Stabilizer Limit",
         })
         self.assertFalse(task.default_config[training_queue.TRAINING_QUEUE_ENABLED])
         self.assertEqual(task.default_config[training_queue.TRAINING_QUEUE], [])

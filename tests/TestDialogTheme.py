@@ -30,7 +30,7 @@ SCRIPT = r'''
     from ok.ui.qt.kit.theme import Theme, theme
     theme.set_theme(Theme.LIGHT)
 
-    from src import gift_plan as plan
+    from src import gift_rules as rules
     from src.daily_gift_panel import DailyGiftOptions, GiftDialog
     from src.pending_charges import PendingChargeLedger
     from src.pending_review_ui import PendingReviewDialog
@@ -42,7 +42,7 @@ SCRIPT = r'''
     theme.install(page)
 
     dialogs = [
-        GiftDialog(plan.defaults(), options),
+        GiftDialog(rules.GiftConfig(), options),
         TrainingQueueDialog(options, items=()),
         PendingReviewDialog(options, ledger=PendingChargeLedger()),
     ]

@@ -152,5 +152,7 @@ config = {
         ['src.tasks.AutoResolveTask', 'AutoResolveTask'],  # 常驻触发任务：出现「化解」提示时自动右键
         ['src.tasks.AutoDodgeTask', 'AutoDodgeTask'],  # 常驻触发任务：出现「闪避」提示时自动按 Shift
         ['src.tasks.AutoBattleTask', 'AutoBattleTask'],  # 常驻触发任务：锁敌、靠近并长按左键；提示仍由化解/闪避处理
+        ['src.tasks.AutoMapTravelTask', 'AutoMapTravelTask'],  # 常驻触发任务：地图地点详情中自动快速移动/前往并确认
+        ['src.tasks.AutoQteAssistTask', 'AutoQteAssistTask'],  # 常驻触发任务：中央圆盘 F 提示自动长按/黄闪连点
     ],
 }

@@ -117,6 +117,8 @@ class TestOkSpaTasks(TaskTestCase):
                 ('src.tasks.AutoResolveTask', 'AutoResolveTask'),
                 ('src.tasks.AutoDodgeTask', 'AutoDodgeTask'),
                 ('src.tasks.AutoBattleTask', 'AutoBattleTask'),
+                ('src.tasks.AutoMapTravelTask', 'AutoMapTravelTask'),
+                ('src.tasks.AutoQteAssistTask', 'AutoQteAssistTask'),
             },
         )
 

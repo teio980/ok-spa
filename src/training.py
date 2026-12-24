@@ -97,7 +97,7 @@ class TrainingRunner(DailyRewardsRunner):
     def __init__(self, session, *, mode="until_empty", limit_runs=3, multiplier="auto",
                  unit=30, reserve=0, dungeon=None, combat_timeout=270.0, poll=.20,
                  stability_timeout=8.0, journal=None, skip_unavailable=False,
-                 goal_material=_UNSET_GOAL):
+                 goal_material=_UNSET_GOAL, total_budget=480):
         task = getattr(session, "task", None)
         if task is None:
             raise ValueError("TrainingRunner needs a session with a task for input and OCR")
@@ -131,7 +131,7 @@ class TrainingRunner(DailyRewardsRunner):
                          sections=("training",))
         self.budget = TrainingBudget(
             mode, limit_runs, "1x" if self.weekly else multiplier,
-            60 if self.weekly else 30, reserve=reserve)
+            60 if self.weekly else 30, reserve=reserve, total_budget=total_budget)
         self.journal = journal if journal is not None else default_ledger()
         self.combat_timeout = float(combat_timeout)
         self.poll = float(poll)

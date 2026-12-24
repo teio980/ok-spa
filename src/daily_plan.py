@@ -97,9 +97,9 @@ DAILY_STEPS = (
     DailyStep(
         "gifts", "Send Partner Gifts", "gifts", False,
         "同谋赠礼",
-        "按顺序核对默契等级和今日余量，优先使用已勾选的紫礼。实验性功能，未配置收礼人或只读时跳过。",
+        "按角色列表或指定名单核对默契与今日余量，按爱心偏好选礼，缺件可按古董币预算补购；未开启赠礼或处于只读模式时跳过。",
         "Partner gifts",
-        "Check rapport and daily limits in order, preferring approved purple gifts. Experimental. Skipped in read-only mode or without recipients.",
+        "Check rapport and daily limits in role-list order, choose heart-liked gifts, and buy missing pieces only within the Antique Coin budget. Skipped when gifts are off or in read-only mode.",
     ),
     DailyStep(
         "coffee_idle", "Clean Up Coffee with Idle Itinerary", "coffee_idle", False,
@@ -112,7 +112,8 @@ DAILY_STEPS = (
 STEP_BY_ID = {step.id: step for step in DAILY_STEPS}
 # Keep the opt-in training step ahead of the daily claims, as it was when it
 # ran as an embedded option.  It can still be moved anywhere on the page.
-DEFAULT_PLAN_ORDER = ("training", "estate", "roam", "pass", "plan", "activity", "mail", "gifts", "coffee_idle")
+DEFAULT_PLAN_ORDER = ("training", "estate", "gifts", "roam", "pass", "plan", "activity", "mail", "coffee_idle")
+_V6_PLAN_ORDER = ("training", "estate", "roam", "pass", "plan", "activity", "mail", "gifts", "coffee_idle")
 _V5_PLAN_ORDER = ("training", "estate", "roam", "pass", "plan", "signin", "mail", "forecast", "gifts", "coffee_idle")
 _V4_PLAN_ORDER = ("training", "estate", "roam", "pass", "plan", "signin", "mail", "forecast", "gifts")
 _V3_PLAN_ORDER = ("training", "estate", "roam", "pass", "plan", "signin", "mail", "gifts")
@@ -131,7 +132,7 @@ def step_text(step_id: str) -> tuple[str, str, str, str]:
 
 ORDER_KEY = "Daily Plan Order"
 VERSION_KEY = "Daily Plan Version"
-PLAN_VERSION = 6
+PLAN_VERSION = 7
 _LEGACY_PLAN_ORDER = ("estate", "roam", "pass", "plan", "signin", "mail")
 # Compatibility key from the original single-master implementation. It is read
 # once during migration and is deliberately ignored after that: the
@@ -248,6 +249,12 @@ def migrate_plan(config) -> bool:
             config[ACTIVITY_CONFIG_KEY] = any(
                 bool(config.get(key, False)) for key in legacy_keys)
     saved_order = config.get(ORDER_KEY)
+    if version < 7 and isinstance(saved_order, (list, tuple)) and list(saved_order) == list(_V6_PLAN_ORDER):
+        # One-time move of the former built-in order: gifts now run before
+        # roam/footprint rewards. Any other saved permutation is custom and
+        # keeps its exact order.
+        config[ORDER_KEY] = list(DEFAULT_PLAN_ORDER)
+        saved_order = config[ORDER_KEY]
     upgraded = upgrade_order(saved_order)
     if upgraded != saved_order:
         config[ORDER_KEY] = upgraded

@@ -306,6 +306,8 @@ class TestTaskDecisionDiagnostics(unittest.TestCase):
                 task.config = dict(task.default_config)
                 task.config["Skip Story"] = True
                 task._is_foreground = lambda: True
+                task.exit_is_set = lambda: False
+                task._enabled = True
                 task.click_box = Mock()
                 task.info_set = Mock()
                 task.log_info = Mock()

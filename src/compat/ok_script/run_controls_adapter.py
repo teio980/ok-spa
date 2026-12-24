@@ -124,7 +124,7 @@ def run_controls_contract_issues():
 
 
 # ---------------------------------------------------------------------------
-# Global stop hotkey
+# Global stop and F10 pause hotkeys
 # ---------------------------------------------------------------------------
 
 
@@ -197,6 +197,86 @@ def release_stop_hotkey():
         hotkey.release()
 
 
+class PauseHotkey(QAbstractNativeEventFilter):
+    """Independent application-wide F10 pause/resume handler.
+
+    It has its own ``RegisterHotKey`` id so an occupied F10 or a failed F10
+    registration can never disturb the Ctrl+Alt+F8 stop key (and vice versa).
+    No keyboard hook is installed: only Windows' registered-hotkey message is
+    observed.
+    """
+
+    HOTKEY_ID = 0x5342
+    WM_HOTKEY = 0x0312
+    MODIFIERS = 0x4000  # MOD_NOREPEAT, no modifiers on plain F10
+    VK_F10 = 0x79
+
+    def install(self):
+        app = QCoreApplication.instance()
+        if app is None:
+            return False
+        if not _register_hotkey(self.HOTKEY_ID, self.MODIFIERS, self.VK_F10):
+            return False
+        app.installNativeEventFilter(self)
+        app.aboutToQuit.connect(self.release)
+        return True
+
+    def release(self):
+        app = QCoreApplication.instance()
+        if app is not None:
+            app.removeNativeEventFilter(self)
+        _unregister_hotkey(self.HOTKEY_ID)
+
+    def nativeEventFilter(self, event_type, message):
+        if bytes(event_type) in (b'windows_generic_MSG', b'windows_dispatcher_MSG'):
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == self.WM_HOTKEY and msg.wParam == self.HOTKEY_ID:
+                from ok import og
+                from src.run_controls import toggle_pause
+
+                try:
+                    toggle_pause(og.executor)
+                except Exception:
+                    logger.exception("F10 pause handler failed")
+                return True, 0
+        return False, 0
+
+
+_pause_hotkey: PauseHotkey | None = None
+
+
+def install_pause_hotkey():
+    """Register the global F10 pause hotkey once; return handler or ``None``.
+
+    Failure is logged visibly and is isolated from the stop hotkey: the
+    caller may continue installing/using Ctrl+Alt+F8.
+    """
+    global _pause_hotkey
+    if _pause_hotkey is not None:
+        return _pause_hotkey
+    hotkey = PauseHotkey()
+    try:
+        installed = hotkey.install()
+    except Exception as exc:
+        logger.error(f"Could not register F10 pause hotkey: {exc}")
+        return None
+    if not installed:
+        logger.error(
+            "Could not register F10 pause hotkey; it may be occupied by another application."
+        )
+        return None
+    _pause_hotkey = hotkey
+    return hotkey
+
+
+def release_pause_hotkey():
+    """Release the global F10 pause hotkey (tests and application shutdown)."""
+    global _pause_hotkey
+    hotkey, _pause_hotkey = _pause_hotkey, None
+    if hotkey is not None:
+        hotkey.release()
+
+
 # ---------------------------------------------------------------------------
 # Monitor installation
 # ---------------------------------------------------------------------------
@@ -244,5 +324,11 @@ def install_run_monitors(owner):
         logger.error('Could not register Ctrl+Alt+F8; check for a global hotkey conflict.')
     else:
         owner.stop_hotkey = hotkey
+    # F10 is installed independently after the stop key and never changes the
+    # stop registration's outcome.  A conflict is already logged by
+    # install_pause_hotkey and leaves the stop key working.
+    pause_hotkey = install_pause_hotkey()
+    if pause_hotkey is not None:
+        owner.pause_hotkey = pause_hotkey
     owner._run_monitors_installed = True
     return True

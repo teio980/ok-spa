@@ -7,6 +7,8 @@ placeholder.  The panel edits only the public daily task config through
 """
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from PySide6.QtCore import QEvent, QPoint, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (
@@ -16,13 +18,40 @@ from PySide6.QtWidgets import (
 
 from ok.ui.qt.kit.labels import Label
 from ok.ui.qt.kit.theme import rgba, set_style_property, theme
-from src import gift_plan
+from src import gift_rules
 from src.daily_plan import (
     DAILY_STEPS, DEFAULT_PLAN_ORDER, ORDER_KEY, DailyStep,
     migrate_plan, normalize_order, place_step, shift_step, step_reason_key,
     step_state_key, step_text,
 )
 from src.ui_text import tr as _tr
+
+
+def _gift_summary(config) -> str:
+    """Safe gift-rule summary for the expanded row; never guesses progress.
+
+    The retired tier-plan counters are not read here.  Invalid saved settings
+    show a neutral warning rather than a partially interpreted plan.
+    """
+    if isinstance(config, gift_rules.GiftConfig):
+        value = config
+    else:
+        value = gift_rules.normalize_config(config) if isinstance(config, Mapping) else None
+    if value is None:
+        return _tr("赠礼：配置无效，请打开设置检查。",
+                   "Gifts: invalid settings; review them in settings.")
+    if not value.enabled:
+        return _tr("赠礼：已关闭", "Gifts: off")
+    if value.only:
+        scope_zh = f"仅送名单内 {len(value.only)} 位"
+        scope_en = f"only {len(value.only)} listed partners"
+    else:
+        scope_zh = f"每日最多 {value.people_per_day} 位"
+        scope_en = f"up to {value.people_per_day} partners per day"
+    return _tr(
+        f"赠礼：已开启 · {scope_zh} · 每人最多 {value.items_per_person} 份",
+        f"Gifts: on · {scope_en} · up to {value.items_per_person} each",
+    )
 
 
 # Compact per-step outcome marks shown beside the title after (and during) a run.
@@ -470,26 +499,8 @@ class DailyPlanPanel(QWidget):
             info = getattr(self.task, "info", None)
         if not isinstance(info, dict):
             info = {}
-        value = self.config.get(gift_plan.PLAN_KEY, gift_plan.defaults())
-        progress = info.get(gift_plan.PROGRESS_KEY, {})
-        lines = []
-        if not gift_plan.invalid(value):
-            for index, recipient in enumerate(value["rows"], 1):
-                name = recipient["name"]
-                status = progress.get(name) if isinstance(progress, dict) else None
-                if isinstance(status, int) and 0 <= status <= 3:
-                    text = _tr(f"已赠礼{'零一二三'[status]}次", f" · {status} gifts sent")
-                elif status == "running":
-                    text = _tr(" · 进行中", " · In progress")
-                elif status == "skipped":
-                    text = _tr(" · 已跳过", " · Skipped")
-                elif status == "blocked":
-                    text = _tr(" · 未完成", " · Incomplete")
-                else:
-                    text = _tr(" · 待赠礼", " · Pending")
-                lines.append(f"{index}. {name}{text}")
         label = self.rows["gifts"].gift_progress
-        summary = "\n".join(lines)
+        summary = _gift_summary(self.config)
         if label.text() != summary:
             label.setText(summary)
             label.setVisible(bool(summary))

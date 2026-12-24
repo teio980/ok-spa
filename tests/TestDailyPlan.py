@@ -160,19 +160,21 @@ class TestDailyPlanModel(unittest.TestCase):
     def test_shift_and_drop_helpers_preserve_all_steps_and_handle_edges(self):
         original = list(DEFAULT_PLAN_ORDER)
         self.assertEqual(shift_step(original, "training", -1), original)
-        self.assertEqual(shift_step(original, "gifts", 1), [*original[:-2], "coffee_idle", "gifts"])
+        self.assertEqual(shift_step(original, "gifts", 1),
+                         ["training", "estate", "roam", "gifts", "pass", "plan",
+                          "activity", "mail", "coffee_idle"])
         self.assertEqual(shift_step(original, "unknown", 1), original)
-        self.assertEqual(shift_step(original, "plan", 1)[3:6], ["pass", "activity", "plan"])
-        self.assertEqual(shift_step(original, "plan", -1)[2:5], ["roam", "plan", "pass"])
+        self.assertEqual(shift_step(original, "plan", 1)[4:7], ["pass", "activity", "plan"])
+        self.assertEqual(shift_step(original, "plan", -1)[4:7], ["plan", "pass", "activity"])
         # Drop before/after accounts for removing the source first, both ways.
         self.assertEqual(place_step(original, "mail", "estate", True),
-                         ["training", "mail", "estate", "roam", "pass", "plan", "activity",
-                          "gifts", "coffee_idle"])
+                         ["training", "mail", "estate", "gifts", "roam", "pass", "plan",
+                          "activity", "coffee_idle"])
         self.assertEqual(place_step(original, "estate", "mail", False),
-                         ["training", "roam", "pass", "plan", "activity", "mail", "estate",
-                          "gifts", "coffee_idle"])
-        self.assertEqual(place_step(original, "mail", "roam", False)[:4],
-                         ["training", "estate", "roam", "mail"])
+                         ["training", "gifts", "roam", "pass", "plan", "activity", "mail",
+                          "estate", "coffee_idle"])
+        self.assertEqual(place_step(original, "mail", "roam", False)[:5],
+                         ["training", "estate", "gifts", "roam", "mail"])
         self.assertEqual(place_step(original, "roam", "roam", True), original)
         self.assertEqual(place_step(original, "unknown", "mail", True), original)
 
@@ -867,7 +869,7 @@ class TestDailyTasksPage(unittest.TestCase):
                 assert page.reset_button.isEnabled()
                 assert page._plan.shift_step('mail', -1) is True
                 app.processEvents()
-                assert task.config[ORDER_KEY][-4:] == ['mail', 'activity', 'gifts', 'coffee_idle']
+                assert task.config[ORDER_KEY][-3:] == ['mail', 'activity', 'coffee_idle']
                 page._plan.select_step('mail')
                 app.processEvents()
                 assert page.detail_title.text() == page._plan.rows['mail'].title
@@ -920,7 +922,7 @@ class TestDailyTasksPage(unittest.TestCase):
                 app.processEvents()
                 assert len(calls) == 3
                 assert task.config['Claim Mail Rewards'] is False
-                assert task.config[ORDER_KEY] == ['training','estate','roam','pass','plan','activity','mail','gifts','coffee_idle']
+                assert task.config[ORDER_KEY] == ['training','estate','gifts','roam','pass','plan','activity','mail','coffee_idle']
                 assert task.config['Read Only (No Claim)'] is False
                 assert task.config[CLOSE_AFTER_DAILY_KEY] is True
                 assert page.close_game_checkbox.isChecked()

@@ -7,7 +7,17 @@ from unittest.mock import ANY, Mock, call, patch
 import cv2
 from ok.core.translation import get_translations
 from ok.feature.FeatureSet import FeatureSet
-from src.story_vision import STORY_OCR_TEXT_THRESHOLD, STORY_TEXT_PENDING_REGION
+from src.input_guard import GuardDecision
+from src.story_vision import (
+    STORY_OCR_TEXT_THRESHOLD,
+    STORY_OPTION_CONFIG_KEY,
+    STORY_OPTION_DEFAULT,
+    STORY_OPTION_FIRST,
+    STORY_OPTION_MODES,
+    STORY_OPTION_PAUSE,
+    STORY_OPTION_UNIQUE,
+    STORY_TEXT_PENDING_REGION,
+)
 from src.tasks.AutoSkipStoryTask import (
     AutoSkipStoryTask,
     CURSOR_WAKE_DISTANCE_PX,
@@ -43,6 +53,7 @@ class TestAutoSkipStoryTask(unittest.TestCase):
         task._is_foreground = lambda: True
         task._wake_cursor = Mock(return_value=None)
         task._restore_cursor = Mock()
+        task._input_guard_check = Mock(return_value=GuardDecision.allow())
         return task
 
     def image(self, name):

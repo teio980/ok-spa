@@ -522,9 +522,19 @@ TASK_SETTINGS: dict[str, dict] = {
                 tip_zh="两次自动点击之间的最短间隔时长。",
                 tip_en="Minimum interval between automatic clicks.",
             ),
+            _field(
+                "Option Handling", "选项处理", "Option handling", kind="enum",
+                options=(
+                    ("Auto Pick First", "自动选择第一项", "Auto pick first"),
+                    ("Unique Only", "仅自动选择唯一选项", "Auto pick a unique option only"),
+                    ("Pause on Options", "出现选项时暂停", "Pause when options appear"),
+                ),
+                tip_zh="剧情选项的处理方式，默认只自动选择唯一选项。",
+                tip_en="How story options are handled; by default only a single option is chosen automatically.",
+            ),
         ),
-        "note_zh": "默认只推进对话。开启「跳过剧情」后会确认没有奖励、支付或消耗风险文案的跳过提示，并跳过遇到的剧情。",
-        "note_en": "By default this task only advances dialogue. With “Skip story” enabled it confirms skip prompts without reward, payment, or consumption warnings and skips scenes you encounter.",
+        "note_zh": "默认只推进对话，不点跳过；剧情出现选项时默认暂停交给你决定，只有唯一选项才会自动选择。开启「跳过剧情」后会确认没有奖励、支付或消耗风险文案的跳过提示，并跳过遇到的剧情。",
+        "note_en": "By default this task only advances dialogue and never clicks Skip. When story options appear it pauses for you by default and only picks a single available option automatically. With “Skip story” enabled it confirms skip prompts without reward, payment, or consumption warnings and skips scenes you encounter.",
     },
 }
 

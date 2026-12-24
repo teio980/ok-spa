@@ -42,6 +42,8 @@ Auto Training remains a separate manual entry with its own settings and **does n
 3. The default mode is to run until stamina is insufficient; you can instead use a fixed completed-battle target or the configured claim multiplier. It stops at the target or when insufficient stamina is detected and does not keep clicking through screens it cannot identify. Each battle claimed once counts as one run, whether claimed at 1× or 2×, so Fixed Number of Runs accepts any integer from 1 to 99. An explicit 2× claim costs doubled stamina and never falls back to 1×; if stamina cannot pay the next selected bill, the task reports the verified count honestly and stops. Auto uses 2× whenever stamina can pay the doubled bill and otherwise uses 1× when the single bill is affordable. When another round is pending, it clicks 再来一次 directly on the result screen after confirming the previous reward receipt, checks the next planned multiplier, and verifies the next receipt; it does not restart from the dungeon list or pathfinding. If the button cannot be confirmed or the next battle does not start, it neither retries automatically nor marks the unfinished rounds successful.
 4. It checks the bill, multiplier, and reward receipt. The standalone entry writes its report under `reports/training`; a training step started from Daily Tasks includes its result in that daily report without changing the other daily steps' switches or order.
 
+The standalone entry also offers `Training Total Stamina Budget` (default 480, range 0–480). The cap counts only confirmed battle charges; natural recovery and stamina items do not raise it, and 0 means one battle only. A fixed run target still stops early when the budget is insufficient. `Allow Stamina Item Use` (off by default) and `Training Stabilizer Limit` (default 0) have policy validation only: this version does not yet read or use stamina items through the game UI, so it never buys or consumes stabilizers; the queue never uses them either.
+
 ## 重案回顾 (Weekly Boss) {#weekly-boss}
 
 The 重案回顾 category offers two weekly boss dungeons, 永恒与瞬息 and 告别与焚毁, which can also be used in the training queue or the Daily Tasks training step. The task switches to the 重案回顾 tab, reads the card titles and their matching 前往 buttons, then picks the highest unlocked difficulty on the detail page. Before entering it reads 本周可收取奖励次数 (this week's collectable attempts): if it cannot be read the run is skipped, and when no attempt remains the task ends as skipped and returns to the world view without sending any entry or claim click.
@@ -137,30 +139,26 @@ It continues only when the idle balance is clearly above **Coffee Idle Keep** (0
 
 **Coffee Idle Max Rounds** and **Coffee Idle Max Claims** each accept 1–99 and default to 12. They independently bound attempted rounds and confirmed coffee claims made by this step. Reaching either cap preserves the actual result as Partial and does not mean the keep target was met. This flow shares the manual task's single-process claim mutual exclusion and durable ledger; this is not a cross-process lock, so do not start manual Coffee concurrently. A pending record before dispatch blocks without a click; an unclear receipt after dispatch remains pending and blocks later claims in the same group, so verify and archive it in task settings rather than rerunning. Offline flow tests only; this has not been verified against a real game screen or a complete service run.
 
-## Partner gifts (experimental)
+## Partner gifts
 
-Upgrades append this disabled step without rearranging existing steps. Open **Configure partners and gifts**, search by partner or preferred gift, add recipients, reorder them with the arrows and choose daily totals of 1–3 (default 3). Save, enable the step and turn off Read Only. An empty list or Read Only skips this step.
+Gifts use their own settings. There is no gift-tier selection and no legacy purple/gold mode. Turn on `Enable Partner Gifts` (off by default) in the task settings to send and buy gifts; Read Only mode never opens the gift or shop pages. The Daily Tasks gift step must also be enabled in a non-read-only plan.
 
-### Choose gift tiers
+### Gift settings
 
-New recipients default to purple only. Select both **Purple** and **Gold** to use gold when purple runs out. Select only **Gold** to skip purple. The routine uses visible, available inventory and never sends blue gifts.
+- `Gift Recipients Per Day` (1–4, default 1) and `Gifts Per Recipient` (1–3, default 3) cap how many partners are served per day and how many pieces each receives. Without an explicit list, partners are taken in character-list order. All partners share 12 gifts per day, and one partner accepts at most 3; gifts sent manually today count. `Gift Only For` is an ordered allow-list that overrides the per-day people count; `Gift Skip` is never served; `Gift Recipient Order` only prioritises names and leaves the rest in character-list order.
+- Before choosing recipients the task opens each candidate's backpack to read today's received count, heart preferences, and owned gift counts. Each gift cell is selected and its selected count checked. A heart marks a liked gift; a bright bar only means available and is never treated as a heart.
+- `Only Liked Gifts` (on by default) sends only heart-marked liked gifts. When it is off, other usable gifts may fill a gap only after liked gifts and purchases have been tried.
 
-**Review each recipient after upgrading.** Previously selected items now enable their entire tier. Blue entries are ignored. Other items of an enabled tier can be sent even without a heart or a matching item name.
+### Buying and ledger
 
-### Order and progress
+`Buy Missing Gifts` is on by default; enabling partner gifts authorizes this routine to buy within the limits below. Turn it off to use only gifts already owned. Purchases use the known name of a liked gift and verify the antique-coin shop listing, quantity 1, unit price, balance, and owned count. `Gift Purchase Preference` chooses between equally complete baskets (closer to preferences or cheaper); `Gift Coin Reserve` always keeps at least that many antique coins; `Gift Coin Limit` caps spending in one run (0 means no per-run cap, still bounded by balance and reserve).
 
-The routine visits recipients in order, skipping locked partners and those at rapport 10. It checks the name on the office prompt even when the text wraps. If the interaction key points to Interact, the routine scrolls down until Talk is selected before pressing the key and opening Send Gifts.
+Each purchase first records a pending entry, then clicks and verifies the exact coin-balance and owned-count changes before clearing it. Multiple pieces are bought one by one with separate entries; buying several in one transaction is not assumed. An unconfirmed receipt keeps the entry pending and blocks later spending in the same group, without retrying a gift or purchase. If no liked gift is already owned, the task cannot know what to buy and reports that it skipped buying.
 
-Earlier gifts count toward the daily target. Each batch is capped at three and respects both personal and shared limits. With a target of three, both tiers enabled and enough shared capacity:
+### Progress and migration
 
-| Remaining capacity | Action |
-| --- | --- |
-| 3/3 | Select up to three. For example, send one purple and two gold gifts together. |
-| 2/3 or 1/3 | Send up to two or one more, respectively. |
-| 0/3 | Close the gift screen and move to the next recipient. |
+Progress is updated after each verified receipt; reports list served partners, pieces, confirmed spending, and any incompletion reason. Stopping, focus loss, or a failed input guard releases input and sends no later gift or purchase.
 
-After sending, the routine closes any gift dialogue with the top-right button and checks that both counters dropped by the batch size. Daily Tasks shows today's confirmed totals in recipient order. An uncertain submission stops the routine without retrying. Check the review ID in the report.
+On upgrade, the old plan/progress is copied into a read-only archive and the old active configuration is cleared. A previously enabled legacy gift step is not converted into new authorization: `Enable Partner Gifts` stays off. Review recipients, people, pieces, budget, and purchase authorization before enabling it.
 
-Missing stock is skipped by default. Restocking requires a separate switch and a positive budget. Insider Exchange must show the expected item, tier, price, zero stock, sufficient balance and a quantity of one. The routine verifies both the debit and the inventory gain before returning.
-
-Recognition supports Simplified Chinese at 16:9 only. The full multi-recipient flow and shop layout still need live verification. See [rules](https://silverpalace.life/zh-hans/database/rules/) and [preferences and prices](https://silvernia.dev/zh-tw/guides/gifts/).
+Recognition currently has offline synthetic-frame and rule tests only; end-to-end validation on real gift, shop, and receipt screens is still pending.

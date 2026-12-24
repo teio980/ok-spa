@@ -2103,18 +2103,20 @@ msgid ""
 "stamina for the next battle; a doubled claim still counts as one run. "
 "Optionally enable Training Queue to run up to eight category/dungeon/run-"
 "count entries in order under the same stamina budget and reserve. Each "
-"charge and receipt is verified before continuing. It never buys stamina or "
-"changes your team. Uses the default foreground mouse/keyboard, or the "
-"experimental CursorSyncBackground backend for background clicks. Simplified "
-"Chinese UI and 16:9 only."
+"charge and receipt is verified before continuing. It never buys stamina with"
+" currency or changes your team. The optional stamina item authorization and "
+"stabilizer limit are policy validation only in this version; no stamina item"
+" is actually used and the queue never uses them. Uses the default foreground"
+" mouse/keyboard, or the experimental CursorSyncBackground backend for "
+"background clicks. Simplified Chinese UI and 16:9 only."
 msgstr ""
 "自动选择并通关历练副本、领取奖励。先在「历练副本分类」中选择分类，再在下方出现的二级列表中选择副本；默认为「暂未选择」，此时不会运行。任务会打开 "
 "待办事项 → 漫游 → "
 "历练，选择对应分类页签与副本卡片，前往副本入口，选择最高已解锁难度，战斗并领取计划中的奖励。也支持周本重案回顾：通过搭档页进入并沿用当前队伍，固定按单倍领取"
 " 60 精力档奖励，本周次数用尽后停止。可选择固定完成次数，或持续挑战直到剩余体力不足以进行下一场战斗；每场战斗领奖一次计 1 次，双倍领取也只算 1 "
 "次。可选择启用历练队列，在相同的精力预算与预留下，按顺序执行最多 8 "
-"条「分类/副本/场数」条目。每次扣费与结算回执都核对后才继续。不会购买体力或更换队伍。默认使用前台键鼠，也可选用实验性的 "
-"CursorSyncBackground 后台后端；仅支持简体中文界面和 16:9。"
+"条「分类/副本/场数」条目。每次扣费与结算回执都核对后才继续。不会购买体力或更换队伍。可选消耗品授权与稳定剂上限目前仅校验，不会实际使用任何体力道具，历练队列也不会使用。默认使用前台键鼠，也可选用实验性的"
+" CursorSyncBackground 后台后端；仅支持简体中文界面和 16:9。"
 
 msgid "跟随培养目标刷取"
 msgstr "跟随培养目标刷取"
@@ -2321,3 +2323,202 @@ msgid ""
 "Maximum time for one simplified combat, from 10 to 900 seconds. When it "
 "expires the task stops fighting and releases attack keys."
 msgstr "单次简化战斗的最长时间，10 到 900 秒；超时后任务会停止战斗并释放攻击按键。"
+
+msgid "Option Handling"
+msgstr "选项处理"
+
+msgid "Auto Pick First"
+msgstr "自动选择第一项"
+
+msgid "Unique Only"
+msgstr "仅在唯一选项时选择"
+
+msgid "Pause on Options"
+msgstr "遇到选项时暂停"
+
+msgid ""
+"How story choice menus are handled. 'Unique Only' (default) clicks a choice "
+"only when exactly one option stays identical across consecutive OCR frames. "
+"'Auto Pick First' clicks the top stable option. 'Pause on Options' never "
+"clicks choices and waits for a manual selection."
+msgstr ""
+"如何处理剧情选项菜单。默认的「仅在唯一选项时选择」只在连续多帧 OCR "
+"都确认只有一个相同选项时才点击；「自动选择第一项」点击最上方的稳定选项；「遇到选项时暂停」绝不点击选项，等待你手动选择。"
+
+msgid ""
+"Option Handling must be Auto Pick First, Unique Only, or Pause on Options."
+msgstr "选项处理只能是 自动选择第一项、仅在唯一选项时选择 或 遇到选项时暂停。"
+
+msgid "Training Total Stamina Budget"
+msgstr "历练总精力预算"
+
+msgid ""
+"Maximum stamina this run may spend on battles (0-480). The cap counts only "
+"confirmed battle charges; natural recovery and stamina items do not raise "
+"it. 0 means only one battle. Default 480."
+msgstr "本次运行最多用于战斗的精力（0–480）。上限只统计已确认扣除的战斗消耗；自然恢复和体力道具不会提高上限。0 表示只打一场。默认 480。"
+
+msgid "Allow Stamina Item Use"
+msgstr "允许使用体力道具"
+
+msgid ""
+"Reserved explicit authorization to consume stamina items. Off by default. "
+"This version validates the setting only and never purchases or uses stamina "
+"items."
+msgstr "预留的显式体力道具使用授权，默认关闭。当前版本只校验该设置，不会购买或使用任何体力道具。"
+
+msgid "Training Stabilizer Limit"
+msgstr "稳定剂使用上限"
+
+msgid ""
+"Reserved policy limit for stabilizer bottles (0-10); 0 disables. This "
+"version validates the setting only and never consumes stabilizers. The queue"
+" never uses them."
+msgstr "预留的稳定剂使用上限（0–10），0 表示禁用。当前版本只校验该设置，不会消耗稳定剂，历练队列也不会使用。"
+
+msgid "Training Total Stamina Budget must be an integer from 0 to 480."
+msgstr "历练总精力预算必须是 0 到 480 的整数。"
+
+msgid "Allow Stamina Item Use must be true or false."
+msgstr "允许使用体力道具必须是开启或关闭。"
+
+msgid "Training Stabilizer Limit must be an integer from 0 to 10."
+msgstr "稳定剂使用上限必须是 0 到 10 的整数。"
+
+msgid "Auto Map Fast Travel"
+msgstr "自动地图快速传送"
+
+msgid ""
+"When you open a place on the map, clicks 'Fast Travel', or follows 'Go' with"
+" the confirmation for travelling to the nearest quest pin. It never opens "
+"the map, never handles other dialogs, and handles a place only once; a "
+"cancelled prompt is not retried."
+msgstr ""
+"在地图上打开地点详情时，自动点击「快速移动」；或在点击「前往」后确认前往最近的任务点。不会自行打开地图，不处理其他弹窗，同一地点只处理一次；已取消的确认不会重试。"
+
+msgid "Auto Disc QTE"
+msgstr "自动圆盘 QTE"
+
+msgid ""
+"Only reacts to a central disc prompt showing an F keycap. Holds F for up to "
+"about 2.2 seconds, then taps quickly while the disc ring flashes yellow. "
+"Stops 0.4 seconds after the disc disappears, yields to player key presses "
+"and other tasks, and warns instead of retrying after 12 seconds without "
+"completing."
+msgstr ""
+"仅响应中央圆盘上的 F 键提示：先按住 F 至多约 2.2 秒，圆环闪黄时快速连点。圆盘消失 0.4 "
+"秒后停止，遇到玩家按键或其他任务运行时让出输入；12 秒仍未完成会提示并停止重试。"
+
+msgid "Enable Partner Gifts"
+msgstr "启用同谋赠礼"
+
+msgid "Gift Recipients Per Day"
+msgstr "每日受赠人数"
+
+msgid "Gifts Per Recipient"
+msgstr "每位受赠人赠礼数"
+
+msgid "Gift Only For"
+msgstr "仅赠送给"
+
+msgid "Gift Skip"
+msgstr "不赠送给"
+
+msgid "Only Liked Gifts"
+msgstr "仅赠送喜爱礼物"
+
+msgid "Buy Missing Gifts"
+msgstr "购买缺少的礼物"
+
+msgid "Gift Purchase Preference"
+msgstr "购礼偏好"
+
+msgid "Gift Coin Reserve"
+msgstr "保留古币数量"
+
+msgid "Gift Coin Limit"
+msgstr "购礼古币上限"
+
+msgid "Gift Recipient Order"
+msgstr "收礼人优先顺序"
+
+msgid ""
+"Send partner gifts automatically. Off by default; turning it on authorizes "
+"this routine to send and buy gifts."
+msgstr "自动向同谋赠送礼物。默认关闭；开启即授权本流程赠送和购买礼物。"
+
+msgid ""
+"How many partners may use a gift slot per day (1-4). Ignored when an "
+"explicit recipient list is set."
+msgstr "每天可使用的赠礼名额（1-4 人）。设置了明确的收礼人名单时忽略此项。"
+
+msgid ""
+"How many gifts one partner may receive per day (1-3). Gifts already sent by "
+"hand today count."
+msgstr "每位受赠人每天最多收到的赠礼数（1-3）。今天已手动送出的礼物也会计入。"
+
+msgid ""
+"Only send to these partners, in this order. Leave empty to follow the "
+"character list."
+msgstr "只向这些同谋赠礼，并按此顺序处理。留空则按角色列表顺序。"
+
+msgid "Never send to these partners."
+msgstr "永不向这些同谋赠礼。"
+
+msgid ""
+"Only send heart-marked liked gifts. Turn off to let other owned gifts fill a"
+" gap."
+msgstr "只赠送带心形标记的喜爱礼物。关闭后，缺少时可使用其他已拥有的礼物补足。"
+
+msgid ""
+"Buy liked gifts that are missing, only within the coin reserve and spending "
+"limit."
+msgstr "在保留古币和花费上限范围内，购买缺少的喜爱礼物。"
+
+msgid ""
+"When several baskets buy the same number of gifts: affinity spends more, "
+"cheap spends less."
+msgstr "多个礼盒能买到相同数量礼物时：偏好羁绊花费更多，偏好省钱花费更少。"
+
+msgid "Always keep at least this many antique coins unspent."
+msgstr "始终至少保留这么多古币不花费。"
+
+msgid "At most this many antique coins per run; 0 means unlimited."
+msgstr "每次运行最多花费这么多古币；0 表示不限制。"
+
+msgid ""
+"Partners listed here are handled first in this order; the rest keep "
+"character-list order."
+msgstr "此处列出的同谋优先按此顺序处理；其余同谋保持角色列表顺序。"
+
+msgid ""
+"Internal migration inbox for the retired partner gift plan. It is archived "
+"read-only once and never used as a setting."
+msgstr "已停用的同谋赠礼计划的内部迁移暂存。迁移时会一次性归档为只读，绝不作为设置使用。"
+
+msgid ""
+"Internal migration inbox for retired partner gift progress. It is archived "
+"read-only once and never used as a setting."
+msgstr "已停用的同谋赠礼进度的内部迁移暂存。迁移时会一次性归档为只读，绝不作为设置使用。"
+
+msgid ""
+"Internal version marker for the one-time partner gift settings migration."
+msgstr "一次性同谋赠礼设置迁移的内部版本标记。"
+
+msgid ""
+"Read-only archive of the retired partner gift plan, kept after migration."
+msgstr "已停用的同谋赠礼计划的只读归档，迁移后保留。"
+
+msgid ""
+"Daily Tasks step switch for partner gifts. The retired tier-plan switch is "
+"archived and switched off once during migration."
+msgstr "日常任务中同谋赠礼步骤的开关。已停用的分级计划开关会在迁移时归档并关闭一次。"
+
+msgid "Partner Gift Progress"
+msgstr "旧同谋赠礼进度"
+
+msgid "Partner Gift Rules Version"
+msgstr "同谋赠礼规则版本"
+
+msgid "Partner Gift Legacy Backup"
+msgstr "同谋赠礼旧配置归档"

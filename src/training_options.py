@@ -98,6 +98,81 @@ TRAINING_DEFAULTS = {
     "Training Combat Timeout (s)": TRAINING_COMBAT_TIMEOUT_DEFAULT,
 }
 
+# Optional run-level stamina budget and energy-item policy.  These keys are
+# kept out of ``TRAINING_DEFAULTS`` on purpose: the automated Daily runner does
+# not read them, so only the standalone Auto Training task exposes them.
+TRAINING_TOTAL_STAMINA_BUDGET = "Training Total Stamina Budget"
+TRAINING_TOTAL_STAMINA_BUDGET_DEFAULT = 480
+TRAINING_TOTAL_STAMINA_BUDGET_MIN = 0
+TRAINING_TOTAL_STAMINA_BUDGET_MAX = 480
+TRAINING_ALLOW_ENERGY_USE = "Allow Stamina Item Use"
+TRAINING_ALLOW_ENERGY_USE_DEFAULT = False
+TRAINING_STABILIZER_MAX = "Training Stabilizer Limit"
+TRAINING_STABILIZER_MAX_DEFAULT = 0
+TRAINING_STABILIZER_MAX_MIN = 0
+TRAINING_STABILIZER_MAX_MAX = 10
+TRAINING_ENERGY_DEFAULTS = {
+    TRAINING_TOTAL_STAMINA_BUDGET: TRAINING_TOTAL_STAMINA_BUDGET_DEFAULT,
+    TRAINING_ALLOW_ENERGY_USE: TRAINING_ALLOW_ENERGY_USE_DEFAULT,
+    TRAINING_STABILIZER_MAX: TRAINING_STABILIZER_MAX_DEFAULT,
+}
+TRAINING_ENERGY_HELP = {
+    TRAINING_TOTAL_STAMINA_BUDGET: (
+        "Maximum stamina this run may spend on battles (0-480). The cap counts only "
+        "confirmed battle charges; natural recovery and stamina items do not raise it. "
+        "0 means only one battle. Default 480."
+    ),
+    TRAINING_ALLOW_ENERGY_USE: (
+        "Reserved explicit authorization to consume stamina items. Off by default. This "
+        "version validates the setting only and never purchases or uses stamina items."
+    ),
+    TRAINING_STABILIZER_MAX: (
+        "Reserved policy limit for stabilizer bottles (0-10); 0 disables. This version "
+        "validates the setting only and never consumes stabilizers. The queue never uses them."
+    ),
+}
+
+
+def energy_validation_error(key, value):
+    """Return an error message for an invalid budget/authorization value, else None."""
+    if key == TRAINING_TOTAL_STAMINA_BUDGET:
+        if (isinstance(value, bool) or not isinstance(value, int)
+                or not TRAINING_TOTAL_STAMINA_BUDGET_MIN
+                <= value
+                <= TRAINING_TOTAL_STAMINA_BUDGET_MAX):
+            return "Training Total Stamina Budget must be an integer from 0 to 480."
+        return None
+    if key == TRAINING_ALLOW_ENERGY_USE:
+        return None if isinstance(value, bool) else "Allow Stamina Item Use must be true or false."
+    if key == TRAINING_STABILIZER_MAX:
+        if (isinstance(value, bool) or not isinstance(value, int)
+                or not TRAINING_STABILIZER_MAX_MIN
+                <= value
+                <= TRAINING_STABILIZER_MAX_MAX):
+            return "Training Stabilizer Limit must be an integer from 0 to 10."
+        return None
+    return None
+
+
+def energy_kwargs(config):
+    """Validated policy keyword arguments read from a task configuration.
+
+    A missing key falls back to its safe default.  The caller decides whether
+    the run is a queue (``TrainingEnergy(..., queue=True)`` never uses items).
+    """
+    values = {}
+    for key, default in TRAINING_ENERGY_DEFAULTS.items():
+        value = config.get(key, default)
+        error = energy_validation_error(key, value)
+        if error:
+            raise ValueError(error)
+        values[key] = value
+    return {
+        "total_budget": values[TRAINING_TOTAL_STAMINA_BUDGET],
+        "allow_energy_use": values[TRAINING_ALLOW_ENERGY_USE],
+        "stabilizer_max": values[TRAINING_STABILIZER_MAX],
+    }
+
 # Every category is selectable; ``重案回顾`` goes through its own party page and
 # single-option claim dialog inside the same runner.
 SUPPORTED_CATEGORIES = tuple(

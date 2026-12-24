@@ -12,15 +12,26 @@ from src.story_vision import (
     STORY_CANVAS_HEIGHT,
     STORY_CANVAS_WIDTH,
     STORY_OCR_TEXT_THRESHOLD,
+    STORY_OCR_UNAVAILABLE_LABEL,
+    STORY_OPTION_CONFIG_KEY,
+    STORY_OPTION_DEFAULT,
+    STORY_OPTION_MODES,
+    STORY_OPTION_PAUSE,
+    STORY_OPTIONS_UNCERTAIN_LABEL,
     STORY_TEXT_BOTTOM_REGION,
     STORY_TEXT_MID_REGION,
     STORY_TEXT_PENDING_REGION,
     STORY_TEXT_TOP_REGIONS,
+    STORY_WAITING_FOR_PROMPT_LABEL,
+    StoryOptionStability,
     StoryText,
+    StoryTextDecision,
     StoryVision,
     classify_story_texts,
     clean_story_texts,
+    choose_story_option,
     normalize_story_frame,
+    story_option_signature,
     story_gray,
 )
 from src.task_diagnostics import describe_box, record_poll
@@ -48,6 +59,10 @@ CURSOR_WAKE_DISTANCE_PX = 2
 CURSOR_WAKE_SETTLE_SECONDS = 0.03
 
 
+class StoryOCRError(RuntimeError):
+    """One story OCR reading failed and cannot be trusted as empty."""
+
+
 class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
     """Trigger task: advance story dialogue, optionally using story Skip controls."""
 
@@ -67,11 +82,14 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
         self._skip_pending_until = 0.0
         self._skip_pending_polls = 0
         self._story_vision = StoryVision()
+        self._option_stability = StoryOptionStability()
+        self._consumed_option_signature = None
         self.default_config.update({
             "_enabled": True,
             "Match Threshold": 0.8,
             "Click Cooldown (s)": 1.0,
             "Skip Story": False,
+            STORY_OPTION_CONFIG_KEY: STORY_OPTION_DEFAULT,
         })
         self.config_description.update({
             "Match Threshold": "Minimum template-matching confidence (0-1) required to accept the story Skip button.",
@@ -80,6 +98,15 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
                 "When enabled, click story Skip controls and confirmation buttons instead of only advancing dialogue. "
                 "When disabled, only dialogue advancement is performed."
             ),
+            STORY_OPTION_CONFIG_KEY: (
+                "How story choice menus are handled. 'Unique Only' (default) clicks a choice only when "
+                "exactly one option stays identical across consecutive OCR frames. 'Auto Pick First' "
+                "clicks the top stable option. 'Pause on Options' never clicks choices and waits for "
+                "a manual selection."
+            ),
+        })
+        self.config_type.update({
+            STORY_OPTION_CONFIG_KEY: {"options": list(STORY_OPTION_MODES)},
         })
 
     def validate_config(self, key, value):
@@ -98,6 +125,10 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
         if key == "Skip Story":
             if not isinstance(value, bool):
                 return "Skip Story must be true or false."
+            return None
+        if key == STORY_OPTION_CONFIG_KEY:
+            if value not in STORY_OPTION_MODES:
+                return "Option Handling must be Auto Pick First, Unique Only, or Pause on Options."
             return None
         return None
 
@@ -146,7 +177,7 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
             x, y, box_width, box_height, float(target.confidence), target.kind,
         )
 
-    def _read_story_texts(self, normalized, region):
+    def _read_story_texts(self, normalized, region, *, keep_uncertain=False):
         left, top, right, bottom, scale = region
         crop = normalized[top:bottom, left:right]
         if crop.size == 0:
@@ -154,60 +185,162 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
         if scale != 1.0:
             crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
         crop = np.ascontiguousarray(crop)
-        boxes = self.ocr(frame=crop, threshold=STORY_OCR_TEXT_THRESHOLD) or []
-        words = []
-        for item in boxes:
-            raw_text = getattr(item, "name", None) or getattr(item, "text", "")
-            confidence = float(getattr(item, "confidence", 1.0))
-            if confidence < STORY_OCR_TEXT_THRESHOLD:
-                continue
-            box_x = float(getattr(item, "x", 0.0))
-            box_y = float(getattr(item, "y", 0.0))
-            box_width = float(getattr(item, "width", 0.0))
-            box_height = float(getattr(item, "height", 0.0))
-            center_x = left + (box_x + box_width / 2.0) / scale
-            center_y = top + (box_y + box_height / 2.0) / scale
-            words.append(StoryText(
-                text=str(raw_text or ""),
-                x=int(round(center_x)),
-                y=int(round(center_y)),
-                width=max(0, int(round(box_width / scale))),
-                height=max(0, int(round(box_height / scale))),
-                confidence=confidence,
-            ))
-        return words
+        try:
+            boxes = self.ocr(frame=crop, threshold=STORY_OCR_TEXT_THRESHOLD) or []
+            words = []
+            for item in boxes:
+                raw_text = getattr(item, "name", None) or getattr(item, "text", "")
+                confidence = float(getattr(item, "confidence", 1.0))
+                # The option band keeps weak readings so a low-confidence row
+                # becomes an explicit uncertainty instead of silently letting a
+                # Space advance confirm an unread choice.
+                if not keep_uncertain and confidence < STORY_OCR_TEXT_THRESHOLD:
+                    continue
+                box_x = float(getattr(item, "x", 0.0))
+                box_y = float(getattr(item, "y", 0.0))
+                box_width = float(getattr(item, "width", 0.0))
+                box_height = float(getattr(item, "height", 0.0))
+                center_x = left + (box_x + box_width / 2.0) / scale
+                center_y = top + (box_y + box_height / 2.0) / scale
+                words.append(StoryText(
+                    text=str(raw_text or ""),
+                    x=int(round(center_x)),
+                    y=int(round(center_y)),
+                    width=max(0, int(round(box_width / scale))),
+                    height=max(0, int(round(box_height / scale))),
+                    confidence=confidence,
+                ))
+            return words
+        except Exception as error:
+            # OCR failure must not be mistaken for an empty option reading.
+            raise StoryOCRError(
+                f"story OCR failed in region {region}: {type(error).__name__}: {error}"
+            ) from error
 
     def _ocr_story_decision(self, normalized, *, skip_enabled, pending=False):
-        if pending:
-            mid = self._read_story_texts(normalized, STORY_TEXT_PENDING_REGION)
-            return classify_story_texts(
-                [], [], mid, skip_enabled=skip_enabled, pending=True,
-            )
+        try:
+            if pending:
+                mid = self._read_story_texts(normalized, STORY_TEXT_PENDING_REGION)
+                return classify_story_texts(
+                    [], [], mid, skip_enabled=skip_enabled, pending=True,
+                )
 
-        top = []
-        for region in STORY_TEXT_TOP_REGIONS:
-            top.extend(self._read_story_texts(normalized, region))
-        first = classify_story_texts(top, [], [], skip_enabled=skip_enabled)
-        if first.target is not None:
-            return first
-        # 与参考实现一致：顶部没有对话控件或“跳过”字样时，不继续 OCR
-        # 底部字幕和中部选项区，减少无谓开销。
-        if not any(
-            text in DIALOGUE_STATUS_TEXTS or "跳过" in text
-            for text, _ in clean_story_texts(top)
-        ):
-            return first
-        bottom = self._read_story_texts(normalized, STORY_TEXT_BOTTOM_REGION)
-        mid = self._read_story_texts(normalized, STORY_TEXT_MID_REGION)
-        return classify_story_texts(
-            top, bottom, mid, skip_enabled=skip_enabled, pending=False,
-        )
+            top = []
+            for region in STORY_TEXT_TOP_REGIONS:
+                top.extend(self._read_story_texts(normalized, region))
+            first = classify_story_texts(top, [], [], skip_enabled=skip_enabled)
+            if first.target is not None:
+                return first
+            # 与参考实现一致：顶部没有对话控件或“跳过”字样时，不继续 OCR
+            # 底部字幕和中部选项区，减少无谓开销。
+            if not any(
+                text in DIALOGUE_STATUS_TEXTS or "跳过" in text
+                for text, _ in clean_story_texts(top)
+            ):
+                return first
+            bottom = self._read_story_texts(normalized, STORY_TEXT_BOTTOM_REGION)
+            mid = self._read_story_texts(
+                normalized, STORY_TEXT_MID_REGION, keep_uncertain=True,
+            )
+            return classify_story_texts(
+                top, bottom, mid, skip_enabled=skip_enabled, pending=False,
+            )
+        except StoryOCRError as error:
+            record_poll(self, "ocr_failed", error=str(error))
+            return StoryTextDecision(None, STORY_OCR_UNAVAILABLE_LABEL)
+
+    def _reset_option_stability(self):
+        tracker = getattr(self, "_option_stability", None)
+        if tracker is not None:
+            tracker.reset()
+
+    def _forget_story_options(self):
+        """Break the stability streak and forget the consumed choice menu."""
+        self._reset_option_stability()
+        self._consumed_option_signature = None
+
+    def _option_handling_mode(self):
+        mode = self.config.get(STORY_OPTION_CONFIG_KEY, STORY_OPTION_DEFAULT)
+        # An unknown or unreadable value fails closed to the pause policy.
+        return mode if mode in STORY_OPTION_MODES else STORY_OPTION_PAUSE
+
+    def _consider_story_options(self, decision, frame_shape):
+        """Apply the stable-option policy to one OCR decision.
+
+        Returns ``(handled, acted)``: ``handled`` means this reading belongs to
+        option handling and no other story action may run for it; ``acted``
+        means an option click was actually sent.  No choice is clicked before
+        the same rows have been observed on consecutive OCR readings.
+        """
+        options = tuple(getattr(decision, "options", ()) or ())
+        label = str(getattr(decision, "label", ""))
+        uncertain_labels = (STORY_OPTIONS_UNCERTAIN_LABEL, STORY_OCR_UNAVAILABLE_LABEL)
+        if not options:
+            self._reset_option_stability()
+            if label in uncertain_labels:
+                record_poll(self, "story_options_uncertain", label=label)
+                return True, False
+            if label == STORY_WAITING_FOR_PROMPT_LABEL:
+                # A confirmed dialogue reading without any choice row means the
+                # consumed menu is gone, so a later identical menu may act again.
+                self._consumed_option_signature = None
+            # Other empty readings do not prove the menu vanished (for example
+            # the top status may simply be unreadable this poll), so a consumed
+            # choice stays consumed instead of being clicked twice.
+            return False, False
+
+        stable = self._option_stability.observe(options)
+        if stable is None:
+            record_poll(
+                self, "story_options_stabilizing", count=len(options),
+                observed=self._option_stability.consecutive,
+                required=self._option_stability.required_frames,
+            )
+            return True, False
+
+        signature = story_option_signature(stable)
+        mode = self._option_handling_mode()
+        if mode == STORY_OPTION_PAUSE:
+            record_poll(self, "story_options_paused", count=len(stable), mode=mode)
+            return True, False
+        if self._consumed_option_signature is not None:
+            # The menu that was just chosen may still be fading, or a subset of
+            # its rows may still be visible.  Never choose from it again until a
+            # genuinely different menu, a confirmed prompt-only screen, another
+            # story action or exploration UI has cleared the consumption.
+            if set(signature) <= set(self._consumed_option_signature):
+                record_poll(
+                    self, "story_options_consumed", count=len(stable), mode=mode,
+                )
+                return True, False
+            self._consumed_option_signature = None
+        chosen = choose_story_option(stable, mode)
+        if chosen is None:
+            record_poll(
+                self, "story_options_waiting_for_manual_choice",
+                count=len(stable), mode=mode,
+            )
+            return True, False
+
+        clicked = self._click_target(chosen.as_target(), frame_shape)
+        if clicked:
+            # Consume the whole menu: the next automatic option click needs a
+            # changed or newly presented menu, in addition to the click cooldown.
+            self._consumed_option_signature = signature
+        return True, clicked
 
     def _click_box(self, box, *, kind, stage, notify=False):
         if not self._is_foreground():  # 匹配期间切到其他窗口则丢弃结果。
+            self._reset_option_stability()
             record_poll(self, "focus_lost_after_match", stage=stage, kind=kind,
                         box=describe_box(box))
             return False  # 不计入冷却。
+        guard = self._input_guard_check()
+        if not guard.ok:
+            self._reset_option_stability()
+            record_poll(self, guard.code, stage=stage, kind=kind,
+                        box=describe_box(box), detail=guard.detail)
+            return False
         record_diagnostic(self, "match", stage=stage, kind=kind, box=describe_box(box))
         logger.info(
             f"Story {stage} detected: {box} kind={kind} conf={box.confidence:.2f}"
@@ -228,7 +361,12 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
         elif kind == "confirm":
             self._skip_pending_until = 0.0
             self._skip_pending_polls = 0
-        event = "skip_clicked" if kind in ("skip", "confirm") else "advance_clicked"
+        if kind in ("skip", "confirm"):
+            event = "skip_clicked"
+        elif kind == "option":
+            event = "option_clicked"
+        else:
+            event = "advance_clicked"
         record_diagnostic(
             self, event,
             stage=stage,
@@ -253,6 +391,11 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
                 f"Story dialogue advance prompt detected (confidence {box.confidence:.2f}); "
                 "clicked it to advance the dialogue."
             )
+        elif kind == "option":
+            message = (
+                f"Story dialogue option detected (confidence {box.confidence:.2f}); "
+                "clicked the top option to choose it."
+            )
         else:
             message = (
                 f"Story dialogue subtitle detected (confidence {box.confidence:.2f}); "
@@ -260,6 +403,10 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
             )
         logger.info(message)
         self.log_info(message, notify=notify)
+        if kind != "option":
+            # Skip/confirm/advance clicks change the screen; any option streak or
+            # consumed menu from before the click is stale now.
+            self._forget_story_options()
         return True
 
     def _wakes_host_cursor(self):
@@ -349,6 +496,7 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
         )
         logger.info(message)
         self.log_info(message)
+        self._forget_story_options()
         return True
 
     def _click_target(self, target, frame_shape):
@@ -361,7 +509,7 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
             box,
             kind=target.kind,
             stage=stage,
-            notify=target.kind in ("skip", "confirm"),
+            notify=target.kind in ("skip", "confirm", "option"),
         )
 
     def run(self):
@@ -386,7 +534,13 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
             return False
         # 只在前台输入：后台游戏等待用户呼出窗口，避免抢焦点或误点。
         if not self._is_foreground():
+            self._reset_option_stability()
             record_poll(self, "not_foreground")
+            return False
+        guard = self._input_guard_check()
+        if not guard.ok:
+            self._reset_option_stability()
+            record_poll(self, guard.code, detail=guard.detail)
             return False
 
         threshold = float(self.config.get("Match Threshold", 0.8))
@@ -431,6 +585,7 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
 
         story_frame = self._normalized_frame()
         if story_frame is None:
+            self._reset_option_stability()
             return False
         normalized, frame_shape = story_frame
 
@@ -444,6 +599,7 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
         gray = story_gray(normalized)
         visual = self._story_vision.scan(gray, skip_enabled=skip_enabled)
         if visual.exploration:
+            self._forget_story_options()
             record_poll(self, "exploration_ui", scores=visual.scores)
             return False
         if visual.target is not None:
@@ -456,6 +612,9 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
         )
         if decision.target is not None:
             return self._click_target(decision.target, frame_shape)
+        handled, acted = self._consider_story_options(decision, frame_shape)
+        if handled:
+            return acted
         record_poll(
             self, "no_action", label=decision.label, threshold=threshold,
             scores=visual.scores,

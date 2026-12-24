@@ -1,4 +1,10 @@
-"""Observations in the daily runner's normalized 1280 × 720 client."""
+"""Observations in the daily runner's normalized 1280 × 720 client.
+
+Only page facts are read here; what to send, how much to buy and the coin
+limits are decided by ``src.gift_rules``.  Nothing in this module classifies a
+gift's colour or quality: a tile is either usable (its bar is lit) or dimmed,
+and a heart mark records that the partner likes it.
+"""
 from dataclasses import dataclass
 import re
 
@@ -6,14 +12,24 @@ import cv2
 import numpy as np
 
 from src.daily_rewards_reader import RewardsReader
-from src.gift_plan import BLUE, CATALOG, Counts, quality
+from src.gift_rules import alike
 
 
 @dataclass(frozen=True)
-class Slot:
+class Tile:
+    """One gift card visible in the send panel."""
+
     x: int
-    tier: str
-    heart: bool
+    liked: bool
+    usable: bool
+
+
+@dataclass(frozen=True)
+class Counts:
+    """Remaining gifts for this partner and for every partner today."""
+
+    left: int
+    shared: int
 
 
 # The partner row on the 侧写 page: eight round avatars, one per partner.
@@ -35,25 +51,26 @@ def _selected_slot(frame):
     return slot + 1 if best >= .2 and best - runner_up >= .08 else 0
 
 
-def slots(frame):
-    """Use the bright rarity underline, not the item's artwork or dimmed tiles."""
+def tiles(frame):
+    """Read the gift cards in screen order.
+
+    A lit bar means the partner accepts the gift; a dimmed tile ends the row.
+    The pink heart at the top left means the partner likes this gift.  The
+    bar's hue is deliberately ignored: preference comes from the heart mark,
+    not from a colour tier.
+    """
     hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
     result = []
     for i in range(18):
         x = round((110 + 95 * i) / 1.5)
-        stripe = hsv[618:620, x-20:x+20]
+        stripe = hsv[618:620, x - 20:x + 20]
         hue, sat, light = cv2.split(stripe)
         if np.median(light) < 155:
             break
-        tiers = [(low <= hue) & (hue <= high) & (sat >= 45) & (light >= 185)
-                 for low, high in ((95, 119), (125, 145), (16, 32))]
-        matches = [name for name, mask in zip((BLUE, "purple", "gold"), tiers)
-                   if mask.mean() >= .78]
-        if not matches:
-            return None
-        h, s, v = cv2.split(hsv[575:587, x-16:x-3])
+        usable = bool(np.median(sat) >= 45 and np.median(light) >= 155)
+        h, s, v = cv2.split(hsv[575:587, x - 16:x - 3])
         heart = ((h <= 4) | (h >= 176)) & (s >= 105) & (s <= 180) & (v >= 225)
-        result.append(Slot(x, matches[0], bool(heart.mean() > .52)))
+        result.append(Tile(x, bool(heart.mean() > .52), usable))
     return tuple(result)
 
 
@@ -99,7 +116,15 @@ class GiftReader(RewardsReader):
     PROFILE_SOFT_THRESHOLD = .72
     PROFILE_LEVEL_SOFT_THRESHOLD = .84
 
-    def read(self, frame):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        #: Gift names the runner is currently looking for in the exchange.
+        #: The shop screen is recognised by its title; a gift name is matched
+        #: against this wanted set instead of a built-in colour catalogue.
+        self.wanted = ()
+
+    def read(self, frame, wanted=None):
+        names = tuple(self.wanted if wanted is None else wanted)
         words = Words(self.words(frame, 0, 0, 1280, 720,
                                  threshold=self.PROFILE_STRICT_THRESHOLD))
         at = words.point
@@ -162,7 +187,7 @@ class GiftReader(RewardsReader):
                     return Page("gift_dialog", name, level, button=(1231, 41))
             return None
         if at("内幕交换"):
-            return self._shop(words)
+            return self._shop(words, names)
         if at("银河商港"):
             return Page("shop")
         return None
@@ -250,20 +275,20 @@ class GiftReader(RewardsReader):
         if left is None or shared is None or not self._exit_visible(frame):
             return None
         counts = Counts(int(left), int(shared))
-        tiles = slots(frame)
+        found = tiles(frame)
         if not counts.left or not counts.shared:
             return Page("bag", name, level, counts)
-        if tiles is None:
+        if not found:
             return None
         # A selected stack shows a round white minus badge in the top right.
-        marked = [tile.x for tile in tiles
-                  if (frame[567:588, tile.x+10:tile.x+29].min(axis=2) > 230).mean() > .55
-                  or (frame[621:623, tile.x-20:tile.x+20].min(axis=2) > 155).mean() > .8]
+        marked = [tile.x for tile in found
+                  if (frame[567:588, tile.x + 10:tile.x + 29].min(axis=2) > 230).mean() > .55
+                  or (frame[621:623, tile.x - 20:tile.x + 20].min(axis=2) > 155).mean() > .8]
         send = words.point("赠送", 1168, 659, 62, 18)
         clear = words.point("清空选择", 991, 658, 64, 18)
         if words.point("请选择要赠送的礼物", 1178, 664, 74, 25):
             if not marked and not send and not clear:
-                return Page("bag", name, level, counts, tiles)
+                return Page("bag", name, level, counts, found)
             return None
         if not clear or not marked or len(marked) > 3:
             return None
@@ -274,9 +299,9 @@ class GiftReader(RewardsReader):
             return None
         stacks = []
         for x in marked:
-            amounts = self.words(frame, x-31, 596, x+27, 620, threshold=.92, scale=4)
+            amounts = self.words(frame, x - 31, 596, x + 27, 620, threshold=.92, scale=4)
             if not amounts:
-                amounts = self.words(frame, x-2, 600, x+26, 618, threshold=.92, scale=4)
+                amounts = self.words(frame, x - 2, 600, x + 26, 618, threshold=.92, scale=4)
             amount = _one(amounts)
             if not amount or not re.fullmatch(r"[1-3]/[1-9][0-9]*", amount[0]):
                 return None
@@ -287,28 +312,32 @@ class GiftReader(RewardsReader):
         if sum(used for _, (used, _) in stacks) > min(counts.left, counts.shared):
             return None
         item = words.match(r"《?([\u4e00-\u9fff()·]{2,16})》?", 220, 446, 100, 13)
-        return Page("selected", name, level, counts, tiles, send, item or "", stacks=tuple(stacks))
+        return Page("selected", name, level, counts, found, send, item or "", stacks=tuple(stacks))
 
     @staticmethod
-    def _shop(words):
+    def _shop(words, wanted=()):
+        """Read the exchange screen relative to the liked gift names wanted."""
         tab = words.point("内幕交换")
         if not tab:
             return None
-        items = tuple((text, (x, y)) for text, x, y in words.words if text in CATALOG)
-        if items and not words.point("购买") and len(dict(items)) == len(items):
-            return Page("listing", tiles=items)
-        if words.point("银河商港") and not words.point("购买"):
-            return Page("exchange", button=tab)
-        item = _one([text for text, _ in items])
+        matched = []
+        for text, x, y in words.words:
+            if not text or not any(alike(text, name) for name in wanted):
+                continue
+            if not any(text == seen and (x, y) == point for seen, point in matched):
+                matched.append((text, (x, y)))
+        if not words.point("购买"):
+            if words.point("银河商港"):
+                return Page("exchange", button=tab)
+            return Page("listing", tiles=tuple(matched))
+        item = _one([text for text, _ in matched])
         price = words.number("单价")
         coins = words.number("古董币")
         stock = words.number("已拥有")
         button = words.point("购买")
         if not item or None in (price, coins, stock, button):
             return None
-        color = "金色" if quality(item) == "gold" else "紫色"
-        other = "紫色" if color == "金色" else "金色"
-        if (words.number("数量") != 1 or not words.point(color) or words.point(other)
+        if (words.number("数量") != 1 or price <= 0 or coins < 0 or stock < 0
                 or words.number("合计") != price):
             return None
         return Page("offer", button=button, item=item, price=price, balance=coins, stock=stock)

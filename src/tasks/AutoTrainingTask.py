@@ -6,8 +6,9 @@ card, travels to the entrance, takes the highest unlocked difficulty, fights,
 and claims the planned single or doubled reward.  Weekly 重案回顾 dungeons
 enter through the party page with the current team, always claim the single
 60-stamina reward and stop when this week's reward count is used up.
-暂未选择 is the default and refuses to run.  It never buys stamina or changes
-the team.
+暂未选择 is the default and refuses to run.  It never buys stamina with
+currency and never changes the team.  Optional stamina-item policy settings
+are validated but this version does not yet use items through the game UI.
 """
 from datetime import datetime
 from pathlib import Path
@@ -51,7 +52,9 @@ class AutoTrainingTask(AutoDailyTask):
             "to run up to eight category/dungeon/run-count entries in order under the same "
             "stamina budget and reserve. Each charge and receipt is "
             "verified before continuing. "
-            "It never buys stamina or changes your team. "
+            "It never buys stamina with currency or changes your team. The optional stamina "
+            "item authorization and stabilizer limit are policy validation only in this "
+            "version; no stamina item is actually used and the queue never uses them. "
             "Uses the default foreground mouse/keyboard, or the experimental "
             "CursorSyncBackground backend for background clicks. Simplified "
             "Chinese UI and 16:9 only."
@@ -62,7 +65,9 @@ class AutoTrainingTask(AutoDailyTask):
         # The standalone task should not show the daily switches or City Estate
         # options inherited from its runner helper parent.
         self.default_config = {key: self.default_config[key] for key in keys}
+        self.default_config.update(training_options.TRAINING_ENERGY_DEFAULTS)
         self.config_description = {key: self.config_description[key] for key in keys}
+        self.config_description.update(training_options.TRAINING_ENERGY_HELP)
         # AutoDailyTask hides embedded training controls in favor of this
         # standalone task. Re-expose the training-only schema here without
         # changing the shared parent instance's validation metadata.
@@ -73,6 +78,11 @@ class AutoTrainingTask(AutoDailyTask):
             entry = dict(inherited_types[key])
             entry.pop("hidden", None)
             self.config_type[key] = entry
+
+    def validate_config(self, key, value):
+        if key in training_options.TRAINING_ENERGY_DEFAULTS:
+            return training_options.energy_validation_error(key, value)
+        return super().validate_config(key, value)
 
     def _reports_dir(self):
         return TRAINING_REPORTS_DIR

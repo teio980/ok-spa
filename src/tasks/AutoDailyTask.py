@@ -31,7 +31,7 @@ from src.event_log import record_event
 from src.game_close import (
     CLOSE_AFTER_DAILY_KEY, FORCE_CLOSE_AFTER_TIMEOUT_KEY, close_game_after_daily, close_message,
 )
-from src import gift_plan, training_options, training_queue
+from src import gift_rules, training_options, training_queue
 from src.training import TrainingReport, TrainingRunner, training_report_text
 from src.task_icons import task_icon
 from src.task_control import is_task_cancel, task_is_disabled
@@ -80,9 +80,39 @@ class AutoDailyTask(AutoEstateTask):
             "Coffee Idle Max Claims": 12,
         })
         self.default_config.update(training_options.TRAINING_DEFAULTS)
-        self.default_config[gift_plan.PLAN_KEY] = gift_plan.defaults()
-        self.config_type[gift_plan.PLAN_KEY] = {"hidden": True}
-        self.config_description[gift_plan.SWITCH] = "Configure recipients and gift limits in Daily Tasks."
+        # Partner gifts now live in eleven independent fields.  The two old
+        # keys stay here only as hidden migration inboxes: ok-script's Config
+        # drops every saved key that is absent from default_config before the
+        # task can inspect it, so removing them would silently lose the old
+        # rows/progress before they can be archived.  Nothing reads them as
+        # live settings; on_create() moves them into the read-only backup.
+        self.default_config.update(gift_rules.default_gift_config())
+        self.default_config.update({
+            gift_rules.LEGACY_PLAN_KEY: {"rows": [], "restock": False, "budget": 0},
+            gift_rules.LEGACY_PROGRESS_KEY: {},
+            gift_rules.GIFT_RULES_VERSION_KEY: 0,
+            gift_rules.GIFT_BACKUP_KEY: {},
+        })
+        self.config_description.update(gift_rules.DESCRIPTIONS)
+        self.config_description.update({
+            gift_rules.LEGACY_PLAN_KEY: "Internal migration inbox for the retired partner gift plan. "
+                                        "It is archived read-only once and never used as a setting.",
+            gift_rules.LEGACY_PROGRESS_KEY: "Internal migration inbox for retired partner gift progress. "
+                                            "It is archived read-only once and never used as a setting.",
+            gift_rules.GIFT_RULES_VERSION_KEY: "Internal version marker for the one-time partner gift "
+                                               "settings migration.",
+            gift_rules.GIFT_BACKUP_KEY: "Read-only archive of the retired partner gift plan, kept after migration.",
+            gift_rules.LEGACY_SWITCH_KEY: "Daily Tasks step switch for partner gifts. The retired tier-plan "
+                                          "switch is archived and switched off once during migration.",
+        })
+        self.config_type.update({
+            key: {"hidden": True}
+            for key in (
+                *gift_rules.FIELD_KEYS.values(), gift_rules.LEGACY_PLAN_KEY,
+                gift_rules.LEGACY_PROGRESS_KEY, gift_rules.GIFT_RULES_VERSION_KEY,
+                gift_rules.GIFT_BACKUP_KEY, gift_rules.LEGACY_SWITCH_KEY,
+            )
+        })
         # Post-daily game shutdown: graceful close is opt-in from the Daily
         # Tasks page; forcing a still-running process after the graceful
         # timeout stays a separate advanced opt-in. Both are never part of the
@@ -169,7 +199,7 @@ class AutoDailyTask(AutoEstateTask):
         self.config_type.update({
             key: {"hidden": True}
             for key in (
-                LEGACY_MASTER_KEY, "Run City Estate Income", ORDER_KEY, VERSION_KEY, gift_plan.SWITCH,
+                LEGACY_MASTER_KEY, "Run City Estate Income", ORDER_KEY, VERSION_KEY,
             )
         })
         self.config_type.update({
@@ -190,11 +220,74 @@ class AutoDailyTask(AutoEstateTask):
             self.config_type.setdefault(key, {})["hidden"] = True
         self._last_estate_run = None
 
+    def on_create(self):
+        super().on_create()
+        self._migrate_gift_settings()
+
+    def _migrate_gift_settings(self):
+        """Run the one-time gift migration, then never inspect old rows again.
+
+        ok-script calls ``on_create`` after ``load_config`` and persists every
+        accepted ``config`` write, so version 1 is saved here.  Later starts
+        skip the migration entirely: a user who re-enables the gifts daily step
+        keeps it on, and legacy-shaped default data cannot retrigger migration.
+        """
+        config = self.config
+        try:
+            version = int(config.get(gift_rules.GIFT_RULES_VERSION_KEY, 0))
+        except (TypeError, ValueError):
+            version = 0
+        if version >= gift_rules.GIFT_RULES_VERSION:
+            return False
+        result = gift_rules.migrate_gift_config(config)
+        # Write spending authority last, so an interrupted migration cannot
+        # leave the new switch enabled before its limits are in place.
+        keys = [
+            gift_rules.GIFT_BACKUP_KEY,
+            gift_rules.LEGACY_SWITCH_KEY,
+            *[
+                key for key in gift_rules.FIELD_KEYS.values()
+                if key != gift_rules.CONFIG_KEY_ENABLED
+            ],
+            gift_rules.CONFIG_KEY_ENABLED,
+        ]
+        pending = {
+            key: result.config[key]
+            for key in keys
+            if key in result.config and config.get(key) != result.config[key]
+        }
+        for key, value in pending.items():
+            config[key] = value
+        # Never drop the old rows before their archive is durable: if the
+        # backup write is refused, a retry must still see the legacy source.
+        if any(config.get(key) != value for key, value in pending.items()):
+            return False
+        # The active old plan/progress keys are not live settings.  A plain
+        # Config.pop with no replacement persists the removal; the next load
+        # restores only the empty hidden inbox defaults.
+        for key in (gift_rules.LEGACY_PLAN_KEY, gift_rules.LEGACY_PROGRESS_KEY):
+            if key in config:
+                config.pop(key, None)
+        config[gift_rules.GIFT_RULES_VERSION_KEY] = result.version
+        return config.get(gift_rules.GIFT_RULES_VERSION_KEY) == result.version
+
     def validate_config(self, key, value):
         if key == ORDER_KEY:
             return validate_order(upgrade_order(value))
-        if key == gift_plan.PLAN_KEY:
-            return gift_plan.invalid(value)
+        if key in (gift_rules.LEGACY_PLAN_KEY, gift_rules.LEGACY_PROGRESS_KEY):
+            return None if isinstance(value, dict) else f"{key} must be an object."
+        if key == gift_rules.GIFT_RULES_VERSION_KEY:
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+                return f"{key} must be a non-negative integer."
+            return None
+        if key == gift_rules.GIFT_BACKUP_KEY:
+            return None if isinstance(value, dict) else f"{key} must be an object."
+        if key in gift_rules.FIELD_KEYS.values():
+            probe = gift_rules.default_gift_config()
+            probe[key] = value
+            if gift_rules.normalize_config(probe) is None:
+                return f"{key} is invalid."
+            return None
         if key in {*STEP_CONFIG_KEYS, LEGACY_MASTER_KEY}:
             if not isinstance(value, bool):
                 return f"{key} must be true or false."
@@ -598,6 +691,7 @@ class AutoDailyTask(AutoEstateTask):
         started_at = self._wall_now()
         started_clock = time.monotonic()
         self._last_estate_run = None
+        self._migrate_gift_settings()
         migrate_plan(self.config)
         steps = enabled_steps(self.config)
         groups = execution_groups(steps)

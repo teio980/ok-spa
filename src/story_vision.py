@@ -45,6 +45,35 @@ UNSAFE_STORY_TEXT = re.compile(r"支付|购买|消耗|解锁|充值|兑换")
 
 STORY_OCR_TEXT_THRESHOLD = 0.83
 
+# Story choice handling policies shared with the trigger task.  The default
+# only accepts an unambiguous single choice; unknown values are treated like
+# the pause policy by the task.
+STORY_OPTION_CONFIG_KEY = "Option Handling"
+STORY_OPTION_FIRST = "Auto Pick First"
+STORY_OPTION_UNIQUE = "Unique Only"
+STORY_OPTION_PAUSE = "Pause on Options"
+STORY_OPTION_MODES = (STORY_OPTION_FIRST, STORY_OPTION_UNIQUE, STORY_OPTION_PAUSE)
+STORY_OPTION_DEFAULT = STORY_OPTION_UNIQUE
+
+STORY_OPTIONS_LABEL = "dialogue_options_waiting_for_manual_choice"
+STORY_OPTIONS_UNCERTAIN_LABEL = "dialogue_options_uncertain"
+STORY_OCR_UNAVAILABLE_LABEL = "story_ocr_unavailable"
+STORY_WAITING_FOR_PROMPT_LABEL = "dialogue_waiting_for_prompt"
+
+# Choice rows are recognized conservatively inside the calibrated mid region.
+# Real choice-screen fixtures are not part of the offline image set yet, so
+# these bands and text limits are defaults to re-check on captured choices.
+OPTION_MIN_X = 1440
+OPTION_MAX_X = 2480
+OPTION_MIN_Y = 490
+OPTION_MAX_Y = 1030
+OPTION_ROW_TOLERANCE = 30
+OPTION_MIN_TEXT_LENGTH = 2
+OPTION_MAX_TEXT_LENGTH = 20
+OPTION_MAX_ROW_WIDTH = 640
+STORY_OPTION_STABLE_FRAMES = 2
+STORY_OPTION_CENTER_TOLERANCE = 6
+
 # (left, top, right, bottom, resize_scale) in the normalized 2560x1440 canvas.
 STORY_TEXT_TOP_REGIONS = (
     (0, 0, 860, 235, 0.8),
@@ -115,9 +144,47 @@ class StoryVisualResult:
 
 
 @dataclass(frozen=True)
+class StoryOption:
+    """One clickable dialogue choice row in normalized canvas pixels.
+
+    ``x`` and ``y`` are the center of the union box of all OCR fragments that
+    form the row, so clicking it selects the row as a whole instead of one
+    word inside the label.
+    """
+
+    text: str
+    x: int
+    y: int
+    width: int = 0
+    height: int = 0
+    confidence: float = 1.0
+
+    def as_target(self) -> StoryTarget:
+        return StoryTarget(
+            kind="option",
+            x=self.x,
+            y=self.y,
+            width=self.width,
+            height=self.height,
+            confidence=self.confidence,
+            stage="story option click",
+        )
+
+
+@dataclass(frozen=True)
+class StoryOptionScan:
+    """Outcome of looking for clickable choice rows in one OCR reading."""
+
+    options: Tuple[StoryOption, ...] = ()
+    uncertain: bool = False
+    reason: str = ""
+
+
+@dataclass(frozen=True)
 class StoryTextDecision:
     target: Optional[StoryTarget]
     label: str
+    options: Tuple[StoryOption, ...] = ()
 
 
 def normalize_story_frame(frame: np.ndarray) -> np.ndarray:
@@ -153,6 +220,178 @@ def clean_story_texts(texts: Iterable[StoryText]) -> List[Tuple[str, StoryText]]
         if value:
             cleaned.append((value, word))
     return cleaned
+
+
+_NON_OPTION_TEXTS = frozenset().union(
+    SKIP_TEXTS,
+    DIALOGUE_STATUS_TEXTS,
+    CONTINUE_TEXTS,
+    CONFIRM_TEXTS,
+    SYNOPSIS_TITLE_TEXTS,
+    SYNOPSIS_CONTINUE_TEXTS,
+    SYNOPSIS_SKIP_TEXTS,
+    frozenset(("取消", "关闭", "返回")),
+)
+_NON_OPTION_MARKERS = ("跳过", "自动播放", "剧情梗概", "继续观看", "对话记录")
+_OPTION_NARRATION_MARKS = re.compile(r"[。！？!?…；;]")
+
+
+def scan_story_options(mid: Sequence[StoryText] = ()) -> StoryOptionScan:
+    """Extract conservative clickable choice rows from the mid OCR region.
+
+    Only short, single-line labels in the calibrated right-hand choice band
+    can become options.  Skip/confirm/autoplay controls, narration sentences,
+    spending wording, low-confidence fragments, overly wide lines and
+    overlapping rows never become clickable targets.  Any such ambiguous
+    content makes the whole reading uncertain so callers wait for a clear,
+    stable observation instead of guessing.
+    """
+    cleaned = clean_story_texts(mid)
+    if not cleaned:
+        return StoryOptionScan()
+    if any(UNSAFE_STORY_TEXT.search(text) for text, _ in cleaned):
+        return StoryOptionScan(uncertain=True, reason="unsafe_text")
+    for text, _ in cleaned:
+        if text in _NON_OPTION_TEXTS or any(marker in text for marker in _NON_OPTION_MARKERS):
+            return StoryOptionScan(uncertain=True, reason="story_control_text")
+
+    candidates: List[Tuple[str, StoryText]] = []
+    for text, word in cleaned:
+        if OPTION_MIN_X < word.x <= OPTION_MAX_X and OPTION_MIN_Y <= word.y <= OPTION_MAX_Y:
+            candidates.append((text, word))
+    if not candidates:
+        return StoryOptionScan()
+
+    candidates.sort(key=lambda item: (item[1].y, item[1].x))
+    rows: List[List[Tuple[str, StoryText]]] = []
+    for text, word in candidates:
+        if rows and abs(word.y - rows[-1][0][1].y) <= OPTION_ROW_TOLERANCE:
+            rows[-1].append((text, word))
+        else:
+            rows.append([(text, word)])
+
+    options: List[StoryOption] = []
+    for row in rows:
+        row.sort(key=lambda item: item[1].x)
+        text = "".join(piece for piece, _ in row)
+        if len(text) < OPTION_MIN_TEXT_LENGTH:
+            continue
+        if (
+            len(text) > OPTION_MAX_TEXT_LENGTH
+            or _OPTION_NARRATION_MARKS.search(text)
+            or text[-1] in "，,、"
+        ):
+            return StoryOptionScan(uncertain=True, reason="narration_text")
+        if any(word.confidence < STORY_OCR_TEXT_THRESHOLD for _, word in row):
+            return StoryOptionScan(uncertain=True, reason="low_confidence")
+        left = min(word.x - word.width / 2.0 for _, word in row)
+        right = max(word.x + word.width / 2.0 for _, word in row)
+        top = min(word.y - word.height / 2.0 for _, word in row)
+        bottom = max(word.y + word.height / 2.0 for _, word in row)
+        width = right - left
+        if width > OPTION_MAX_ROW_WIDTH:
+            return StoryOptionScan(uncertain=True, reason="wide_option_row")
+        options.append(StoryOption(
+            text=text,
+            x=int(round((left + right) / 2.0)),
+            y=int(round((top + bottom) / 2.0)),
+            width=max(1, int(round(width))),
+            height=max(1, int(round(bottom - top))),
+            confidence=min(word.confidence for _, word in row),
+        ))
+    if not options:
+        return StoryOptionScan()
+    options.sort(key=lambda option: (option.y, option.x))
+    for previous, current in zip(options, options[1:]):
+        if current.y - previous.y < OPTION_ROW_TOLERANCE:
+            return StoryOptionScan(uncertain=True, reason="overlapping_option_rows")
+    return StoryOptionScan(options=tuple(options))
+
+
+def story_option_signature(options: Sequence[StoryOption]) -> Tuple[str, ...]:
+    """Ordered labels of the option rows currently offered on screen.
+
+    OCR may shift a row center by more than the stability tolerance between
+    readings of the same unchanged menu.  Consumption therefore tracks labels
+    (and their top-to-bottom order), while live geometry is checked separately
+    by :class:`StoryOptionStability`.
+    """
+    return tuple(option.text for option in options or ())
+
+
+def choose_story_option(options: Sequence[StoryOption], mode: str) -> Optional[StoryOption]:
+    """Return the only row an automatic option click may use, else None.
+
+    ``Auto Pick First`` may use the top row, ``Unique Only`` requires exactly
+    one unambiguous row, and every other value (including ``Pause``) never
+    chooses an option.
+    """
+    rows = tuple(options or ())
+    if not rows:
+        return None
+    if mode == STORY_OPTION_FIRST:
+        return rows[0]
+    if mode == STORY_OPTION_UNIQUE and len(rows) == 1:
+        return rows[0]
+    return None
+
+
+class StoryOptionStability:
+    """Accept option rows only after consecutive identical OCR readings.
+
+    Any empty, changed or uncertain observation breaks the streak.  Centers
+    may jitter slightly between OCR frames; text and order must match.
+    """
+
+    def __init__(
+        self,
+        required_frames: int = STORY_OPTION_STABLE_FRAMES,
+        center_tolerance: int = STORY_OPTION_CENTER_TOLERANCE,
+    ):
+        if required_frames < 1:
+            raise ValueError("required_frames must be at least 1")
+        if center_tolerance < 0:
+            raise ValueError("center_tolerance must not be negative")
+        self.required_frames = int(required_frames)
+        self.center_tolerance = int(center_tolerance)
+        self._observed: Tuple[StoryOption, ...] = ()
+        self._consecutive = 0
+
+    @property
+    def consecutive(self) -> int:
+        return self._consecutive
+
+    def reset(self) -> None:
+        self._observed = ()
+        self._consecutive = 0
+
+    def _matches(self, previous: Sequence[StoryOption], current: Sequence[StoryOption]) -> bool:
+        if len(previous) != len(current):
+            return False
+        for before, after in zip(previous, current):
+            if before.text != after.text:
+                return False
+            if abs(before.x - after.x) > self.center_tolerance:
+                return False
+            if abs(before.y - after.y) > self.center_tolerance:
+                return False
+        return True
+
+    def observe(self, options: Sequence[StoryOption]) -> Optional[Tuple[StoryOption, ...]]:
+        """Record one reading and return the stable rows when confirmed."""
+        current = tuple(sorted(options or (), key=lambda option: (option.y, option.x)))
+        if not current:
+            self.reset()
+            return None
+        if self._consecutive and self._matches(self._observed, current):
+            self._observed = current
+            self._consecutive += 1
+        else:
+            self._observed = current
+            self._consecutive = 1
+        if self._consecutive >= self.required_frames:
+            return self._observed
+        return None
 
 
 class StoryVision:
@@ -313,20 +552,27 @@ def classify_story_texts(
             "advance_dialogue",
         )
 
+    # Choice rows are checked before subtitles: a visible menu must never be
+    # bypassed with a Space advance.  Ambiguous readings wait as well.
+    option_scan = scan_story_options(mid) if dialogue else StoryOptionScan()
+    if option_scan.options:
+        return StoryTextDecision(
+            None,
+            STORY_OPTIONS_LABEL,
+            options=option_scan.options,
+        )
+    if option_scan.uncertain:
+        return StoryTextDecision(None, STORY_OPTIONS_UNCERTAIN_LABEL)
+
     subtitles = [
         word for text, word in cleaned_bottom if len(text) >= 4 and word.y > 1050
     ]
     if dialogue and subtitles:
-        cleaned_mid = clean_story_texts(mid)
-        if any(len(text) >= 2 and word.x > 1440 for text, word in cleaned_mid):
-            # Choice menus must be selected by the player; pressing Space here
-            # could confirm an unintended/reward-spending option.
-            return StoryTextDecision(None, "dialogue_options_waiting_for_manual_choice")
         return StoryTextDecision(
             _word_target("space", subtitles[0], "dialogue subtitle space"),
             "dialogue_subtitle",
         )
     return StoryTextDecision(
         None,
-        "dialogue_waiting_for_prompt" if dialogue else "waiting_for_story_controls",
+        STORY_WAITING_FOR_PROMPT_LABEL if dialogue else "waiting_for_story_controls",
     )
