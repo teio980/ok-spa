@@ -11,7 +11,13 @@ from typing import Any, Callable, Optional, Tuple
 
 from src.bounty.frames import normalize_frame
 from src.bounty.model import BountyObservation, Lead, OcrWord, Page, TargetPanel
+from src.click_timing import (
+    CLICK_AFTER_SLEEP as AFTER_CLICK_SECONDS,
+    CLICK_HOLD_SECONDS as HOLD_SECONDS,
+    CLICK_HOVER_SECONDS as HOVER_SECONDS,
+)
 from src.foreground_session import ForegroundSession
+from src.frame_geometry import REF_HEIGHT, REF_WIDTH, map_reference_point
 
 BIG_TARGET = (966.0, 450.0)
 MENU_NEXT = (1679.0, 516.0)
@@ -84,8 +90,8 @@ class BountySession(ForegroundSession):
     EXIT_ERROR = NavigationError
     STOPPED_MESSAGE = "悬赏任务已停止"
     NOT_FOREGROUND_MESSAGE = "自动悬赏需要游戏窗口保持在前台"
-    CLICK_DOWN_TIME = 0.08
-    CLICK_AFTER_SLEEP = 0.16
+    CLICK_DOWN_TIME = HOLD_SECONDS
+    CLICK_AFTER_SLEEP = AFTER_CLICK_SECONDS
     KEY_DOWN_TIME = 0.08
 
     def _normalize_frame(self, frame):
@@ -104,8 +110,34 @@ class BountySession(ForegroundSession):
             raise NavigationError(str(detail))
 
     def click(self, x, y, delay=None):
+        """Hover, hold and settle before the next frame, as the other UI flows do.
+
+        The cursor-sync background backend moves the real cursor to the target
+        only after ``move_relative`` and posts the button messages shortly
+        afterwards.  A bare ``click_relative`` therefore leaves heavy pages
+        little time to register hover before the press, and the first click is
+        swallowed.  Send the same public ``move`` → hover wait → ``click``
+        sequence that the training flow uses; it works for both foreground
+        pointer input and cursor-sync background input.
+        """
         self._check_input()
-        super().click(x, y, delay=delay)
+        self._ensure_running()
+        relative_x, relative_y = map_reference_point(
+            x, y, (REF_WIDTH, REF_HEIGHT), self._frame_geometry
+        )
+        self.task.move_relative(relative_x, relative_y)
+        self.sleep(HOVER_SECONDS)
+        self._check_input()
+        self._ensure_running()
+        self.task.click_relative(
+            relative_x,
+            relative_y,
+            down_time=self.CLICK_DOWN_TIME,
+            after_sleep=self.CLICK_AFTER_SLEEP,
+        )
+        self._ensure_running()
+        if delay is not None:
+            self.sleep(max(0.0, float(delay)))
 
     def press_key(self, name, down_time=None, after_sleep=None):
         self._check_input()

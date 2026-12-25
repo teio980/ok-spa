@@ -360,8 +360,8 @@ class DialogueDriverTests(unittest.TestCase):
         self.assertEqual(click["kind"], "relative")
         self.assertAlmostEqual(click["rx"], 0.5)
         self.assertAlmostEqual(click["ry"], 0.5)
-        self.assertEqual(click["down_time"], 0.05)
-        self.assertEqual(click["after_sleep"], 0.08)
+        self.assertEqual(click["down_time"], 0.10)
+        self.assertEqual(click["after_sleep"], 0.35)
         self.assertEqual(self.task.keys, [])
         self.assertEqual(result.reason, "已确认对话结束，进入可操作界面")
 
@@ -432,6 +432,33 @@ class DialogueDriverTests(unittest.TestCase):
         self.assertAlmostEqual(self.task.clicks[1]["rx"], 800 / 1920)
         self.assertAlmostEqual(self.task.clicks[2]["rx"], 100 / 1920)
         self.assertEqual(self.task.keys, [])
+
+    def test_dialogue_click_hovers_then_holds_and_settles_before_retrying(self):
+        events = []
+
+        class HoverTask(FakeTask):
+            def move_relative(self, rx, ry):
+                events.append(("move", rx, ry))
+
+            def click_relative(self, rx, ry, down_time=0.05, after_sleep=0.08):
+                events.append(("click", rx, ry, down_time, after_sleep))
+                super().click_relative(rx, ry, down_time, after_sleep)
+
+        self.task = HoverTask(self.clock)
+        self.task._on_click = lambda record, count: setattr(
+            self, "obs", dialogue_obs(Page.WORLD, has_talk=False)
+        )
+        self.view = DialogueView(
+            present=True, options=(StoryOption("选择第一项", 960, 540),)
+        )
+        result = self._driver().run_dialogue()
+        self.assertEqual(result.outcome, ObservationOutcome.DONE)
+        self.assertEqual(len(self.task.clicks), 1)
+        self.assertEqual(
+            events,
+            [("move", 0.5, 0.5), ("click", 0.5, 0.5, 0.10, 0.35)],
+        )
+        self.assertEqual(self.clock.sleeps[:1], [0.08])
 
     def test_advance_key_uses_configured_story_advance_key(self):
         self.view = DialogueView(present=True, advance_key=True)
@@ -618,8 +645,8 @@ class ObservationDriverTests(unittest.TestCase):
         click = self.task.clicks[0]
         self.assertAlmostEqual(click["rx"], 120 / 1920)
         self.assertAlmostEqual(click["ry"], 180 / 1080)
-        self.assertEqual(click["down_time"], 0.05)
-        self.assertEqual(click["after_sleep"], 0.08)
+        self.assertEqual(click["down_time"], 0.10)
+        self.assertEqual(click["after_sleep"], 0.35)
         self.assertEqual(self.task.keys, [])
         self.assertEqual(result.elapsed, 0.4)
         self.assertIn("结束观察", result.reason)

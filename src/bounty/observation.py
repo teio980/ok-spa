@@ -19,6 +19,11 @@ import cv2
 import numpy as np
 
 from src.bounty.frames import normalize_frame
+from src.click_timing import (
+    CLICK_AFTER_SLEEP as AFTER_CLICK_SECONDS,
+    CLICK_HOLD_SECONDS as HOLD_SECONDS,
+    CLICK_HOVER_SECONDS,
+)
 from src.frame_geometry import geometry_of, map_reference_point
 from src.input_timing import KEY_HOLD_SECONDS
 from src.runtime_clock import active_monotonic, timing_paused
@@ -63,7 +68,9 @@ END_BUTTON_ATTEMPTS = 3
 END_BUTTON_COOLDOWN = 0.8
 VIEW_KEY_HOLD_SECONDS = 0.4
 PAUSE_POLL_SECONDS = 0.1
-CLICK_DOWN_TIME = 0.05
+CLICK_DOWN_TIME = HOLD_SECONDS
+CLICK_SETTLE_SECONDS = AFTER_CLICK_SECONDS
+ADVANCE_KEY_DOWN_TIME = 0.05
 DIALOGUE_REOPEN_HOLD_SECONDS = KEY_HOLD_SECONDS
 
 # -------------------------------------------------------------------- config keys
@@ -675,11 +682,18 @@ class BountyObservationDriver:
         )
         click_relative = getattr(self.task, "click_relative", None)
         if callable(click_relative):
+            # Heavy dialogue/observation pages and the cursor-sync background
+            # backend need a hover frame before the press; a bare click lands
+            # before the control is ready and is swallowed on the first try.
+            move_relative = getattr(self.task, "move_relative", None)
+            if callable(move_relative):
+                move_relative(rx, ry)
+                self._sleep(CLICK_HOVER_SECONDS)
             click_relative(
                 rx,
                 ry,
                 down_time=CLICK_DOWN_TIME,
-                after_sleep=0.08,
+                after_sleep=CLICK_SETTLE_SECONDS,
             )
             return
         click = getattr(self.task, "click", None)
@@ -788,7 +802,7 @@ class BountyObservationDriver:
                 if not acted and bool(getattr(view, "advance_key", False)):
                     self._send_key(
                         self._story_advance_key(),
-                        down_time=CLICK_DOWN_TIME,
+                        down_time=ADVANCE_KEY_DOWN_TIME,
                     )
                     self._notify_dialogue_action("key")
                     last_note = "按键推进对话"

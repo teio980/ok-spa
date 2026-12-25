@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import unittest
+from types import SimpleNamespace
 
 from src.bounty.model import BountyObservation, OcrWord, Page
 from src.bounty.navigation import (
     CASE_BUTTON,
     MENU_NEXT,
     BountyNavigator,
+    BountySession,
     NavigationError,
 )
 
@@ -191,6 +193,58 @@ class OpenCaseOverlayTests(unittest.TestCase):
         self.assertEqual(session.page, Page.CASE)
         self.assertEqual(session.keys, ["esc"])
         self.assertEqual(session.clicks, [])
+
+
+class ClickTask:
+    """Foreground task double recording pointer and wait calls only."""
+
+    def __init__(self, blocked_after_hover=False):
+        self.events = []
+        self.blocked_after_hover = blocked_after_hover
+        self.guard_calls = 0
+
+    def exit_is_set(self):
+        return False
+
+    def _is_foreground(self):
+        return True
+
+    def _input_guard_check(self):
+        self.guard_calls += 1
+        if self.blocked_after_hover and self.guard_calls >= 2:
+            return SimpleNamespace(ok=False, detail="用户在操作")
+        return SimpleNamespace(ok=True)
+
+    def move_relative(self, rx, ry):
+        self.events.append(("move", rx, ry))
+
+    def click_relative(self, rx, ry, *, down_time, after_sleep):
+        self.events.append(("click", rx, ry, down_time, after_sleep))
+
+    def sleep(self, seconds):
+        self.events.append(("sleep", seconds))
+
+
+class BountySessionClickTests(unittest.TestCase):
+    def test_click_hovers_before_pressing_and_holds_like_training_clicks(self):
+        task = ClickTask()
+        BountySession(task).click(960, 540, delay=0.16)
+        self.assertEqual(
+            task.events,
+            [
+                ("move", 0.5, 0.5),
+                ("sleep", 0.08),
+                ("click", 0.5, 0.5, 0.10, 0.35),
+                ("sleep", 0.16),
+            ],
+        )
+
+    def test_click_rechecks_user_input_after_hover_before_pressing(self):
+        task = ClickTask(blocked_after_hover=True)
+        with self.assertRaisesRegex(NavigationError, "用户在操作"):
+            BountySession(task).click(960, 540)
+        self.assertEqual(task.events, [("move", 0.5, 0.5), ("sleep", 0.08)])
+        self.assertEqual(task.guard_calls, 2)
 
 
 if __name__ == "__main__":
