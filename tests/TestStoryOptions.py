@@ -49,7 +49,7 @@ def option(text, x=1700, y=700, width=80, height=30, confidence=0.96):
 
 
 class TestStoryOptionDetection(unittest.TestCase):
-    def test_single_option_merges_fragments_into_one_clickable_row(self):
+    def test_single_option_merges_fragments_into_one_selectable_row(self):
         mid = [
             word("打开", x=1700, y=700, width=80, height=30),
             word("大门", x=1769, y=702, width=58, height=28, confidence=0.90),
@@ -65,7 +65,7 @@ class TestStoryOptionDetection(unittest.TestCase):
         self.assertEqual(row.confidence, 0.90)
         target = row.as_target()
         self.assertEqual(target.kind, "option")
-        self.assertEqual(target.stage, "story option click")
+        self.assertEqual(target.stage, "story option select")
         self.assertEqual((target.x, target.y, target.width, target.height), (1729, 700, 138, 31))
 
     def test_multiple_options_are_sorted_top_to_bottom_regardless_of_input_order(self):
@@ -324,28 +324,23 @@ class TestAutoSkipStoryOptions(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 self.assertIsNotNone(task.validate_config(STORY_OPTION_CONFIG_KEY, invalid))
 
-    def test_unique_mode_clicks_single_stable_option_once_then_respects_cooldown_and_dedup(self):
+    def test_unique_mode_sends_interact_key_once_then_respects_cooldown_and_dedup(self):
         task = self.make_task(mode=STORY_OPTION_UNIQUE)
         one = [self.mid_word("前往码头", x=1727, y=703, width=94, height=32)]
         task.ocr = Mock(side_effect=(
             self.frame_readings(one) + self.frame_readings(one)
         ))
 
-        # First reading is not yet stable: nothing is clicked or advanced.
+        # First reading is not yet stable: no key is sent.
         self.assertFalse(self.run_at(task, 100.0))
         task.click_box.assert_not_called()
         task.send_key.assert_not_called()
         self.assertEqual(task._option_stability.consecutive, 1)
 
-        # Second identical reading confirms the unique option and clicks its center.
+        # Second identical reading confirms the unique option and sends F.
         self.assertTrue(self.run_at(task, 100.7))
-        task.click_box.assert_called_once()
-        box = task.click_box.call_args.args[0]
-        self.assertEqual(box.name, "option")
-        self.assertAlmostEqual(box.x + box.width / 2.0, 1727 * 0.75, delta=1.0)
-        self.assertAlmostEqual(box.y + box.height / 2.0, 703 * 0.75, delta=1.0)
-        self.assertEqual(task.click_box.call_args.kwargs, {"after_sleep": 0.1, "move_back": True})
-        task.send_key.assert_not_called()
+        task.click_box.assert_not_called()
+        task.send_key.assert_called_once_with("f", after_sleep=0.1)
         self.assertEqual(task._last_click_at, 100.7)
         self.assertEqual(task.info_set.call_args.args, ("Last Match", "0.96"))
         self.assertIn("option", task.log_info.call_args.args[0])
@@ -358,8 +353,8 @@ class TestAutoSkipStoryOptions(unittest.TestCase):
         task.ocr.assert_not_called()
         task.ocr = Mock(side_effect=self.frame_readings(one))
         self.assertFalse(self.run_at(task, 101.8))
-        self.assertEqual(task.click_box.call_count, 1)
-        task.send_key.assert_not_called()
+        self.assertEqual(task.send_key.call_count, 1)
+        task.click_box.assert_not_called()
 
         # A confirmed prompt-only dialogue screen clears the consumed menu.
         task.ocr = Mock(side_effect=self.frame_readings([], bottom=False))
@@ -372,42 +367,39 @@ class TestAutoSkipStoryOptions(unittest.TestCase):
             self.frame_readings(one) + self.frame_readings(one)
         ))
         self.assertFalse(self.run_at(task, 104.0))
-        self.assertEqual(task.click_box.call_count, 1)
+        self.assertEqual(task.send_key.call_count, 1)
         self.assertTrue(self.run_at(task, 104.7))
-        self.assertEqual(task.click_box.call_count, 2)
-        task.send_key.assert_not_called()
+        self.assertEqual(task.send_key.call_count, 2)
+        task.click_box.assert_not_called()
 
-    def test_first_mode_clicks_only_the_topmost_of_multiple_stable_options(self):
+    def test_first_mode_sends_interact_key_for_a_stable_option_menu(self):
         task = self.make_task(mode=STORY_OPTION_FIRST)
         top = self.mid_word("前往码头", x=1700, y=620, width=110, height=32)
         bottom = self.mid_word("返回营地", x=1710, y=770, width=100, height=32)
-        # OCR may return rows in any order; the topmost canvas row must win.
+        # OCR may return rows in any order; the stable menu still gets one key.
         readings = [bottom, top]
         task.ocr = Mock(side_effect=(
             self.frame_readings(readings) + self.frame_readings(readings)
         ))
         self.assertFalse(self.run_at(task, 200.0))
         task.click_box.assert_not_called()
-        self.assertTrue(self.run_at(task, 200.7))
-        task.click_box.assert_called_once()
-        box = task.click_box.call_args.args[0]
-        self.assertEqual(box.name, "option")
-        self.assertAlmostEqual(box.x + box.width / 2.0, 1700 * 0.75, delta=1.0)
-        self.assertAlmostEqual(box.y + box.height / 2.0, 620 * 0.75, delta=1.5)
-        self.assertLess(box.y + box.height / 2.0, 770 * 0.75)
         task.send_key.assert_not_called()
+        self.assertTrue(self.run_at(task, 200.7))
+        task.click_box.assert_not_called()
+        task.send_key.assert_called_once_with("f", after_sleep=0.1)
         self.assertTrue(task.log_info.call_args.kwargs.get("notify"))
 
-        # The same two-row menu is consumed as a whole after the first click.
+        # The same two-row menu is consumed as a whole after the first key.
         task.ocr = Mock(side_effect=self.frame_readings(readings))
         self.assertFalse(self.run_at(task, 202.0))
-        self.assertEqual(task.click_box.call_count, 1)
+        self.assertEqual(task.send_key.call_count, 1)
         # A partially faded leftover row is still part of the consumed menu and
         # must not be clicked as if it were a fresh single choice.
         task.ocr = Mock(side_effect=self.frame_readings([bottom]) + self.frame_readings([bottom]))
         self.assertFalse(self.run_at(task, 203.1))
         self.assertFalse(self.run_at(task, 203.8))
-        self.assertEqual(task.click_box.call_count, 1)
+        self.assertEqual(task.send_key.call_count, 1)
+        task.click_box.assert_not_called()
         self.assertEqual(task._consumed_option_signature, ("前往码头", "返回营地"))
 
     def test_unique_mode_waits_when_multiple_options_are_stable(self):
@@ -429,10 +421,8 @@ class TestAutoSkipStoryOptions(unittest.TestCase):
         # Nothing was consumed, so switching to auto-pick-first can act now.
         task.config[STORY_OPTION_CONFIG_KEY] = STORY_OPTION_FIRST
         self.assertTrue(self.run_at(task, 302.1))
-        task.click_box.assert_called_once()
-        box = task.click_box.call_args.args[0]
-        self.assertAlmostEqual(box.y + box.height / 2.0, 620 * 0.75, delta=1.5)
-        task.send_key.assert_not_called()
+        task.click_box.assert_not_called()
+        task.send_key.assert_called_once_with("f", after_sleep=0.1)
 
     def test_pause_and_unknown_modes_never_click_options_or_advance(self):
         for mode in (STORY_OPTION_PAUSE, "Auto Pick First ", None):
@@ -462,15 +452,14 @@ class TestAutoSkipStoryOptions(unittest.TestCase):
         task.click_box.assert_not_called()
         self.assertEqual(task._option_stability.consecutive, 1)
         self.assertTrue(self.run_at(task, 601.4))
-        task.click_box.assert_called_once()
-        box = task.click_box.call_args.args[0]
-        self.assertAlmostEqual(box.y + box.height / 2.0, 710 * 0.75, delta=1.0)
+        task.click_box.assert_not_called()
+        task.send_key.assert_called_once_with("f", after_sleep=0.1)
         task.log_info.assert_called_once()
         self.assertIn("option detected", task.log_info.call_args.args[0])
         # The second option menu is now consumed as well.
         self.assertFalse(self.run_at(task, 602.6))
-        self.assertEqual(task.click_box.call_count, 1)
-        task.send_key.assert_not_called()
+        self.assertEqual(task.send_key.call_count, 1)
+        task.click_box.assert_not_called()
 
     def test_uncertain_reading_breaks_stability_and_never_clicks_or_advances(self):
         task = self.make_task(mode=STORY_OPTION_UNIQUE)
@@ -487,10 +476,10 @@ class TestAutoSkipStoryOptions(unittest.TestCase):
         task.click_box.assert_not_called()
         self.assertEqual(task._option_stability.consecutive, 1)
         self.assertTrue(self.run_at(task, 702.1))
-        task.click_box.assert_called_once()
-        task.send_key.assert_not_called()
+        task.click_box.assert_not_called()
+        task.send_key.assert_called_once_with("f", after_sleep=0.1)
 
-    def test_ocr_failure_is_not_an_empty_reading_and_never_sends_space(self):
+    def test_ocr_failure_is_not_an_empty_reading_and_never_sends_a_dialogue_key(self):
         task = self.make_task(mode=STORY_OPTION_UNIQUE)
         good = self.mid_word("前往码头", x=1700, y=700, width=96)
         task.ocr = Mock(side_effect=(
@@ -505,10 +494,10 @@ class TestAutoSkipStoryOptions(unittest.TestCase):
         self.assertEqual(task._option_stability.consecutive, 0)
         self.assertEqual(task._consumed_option_signature, None)
         self.assertFalse(self.run_at(task, 801.4))
-        self.assertEqual(task.click_box.call_count, 0)
+        task.click_box.assert_not_called()
         self.assertTrue(self.run_at(task, 802.1))
-        task.click_box.assert_called_once()
-        task.send_key.assert_not_called()
+        task.click_box.assert_not_called()
+        task.send_key.assert_called_once_with("f", after_sleep=0.1)
 
     def test_top_region_ocr_failure_returns_without_action(self):
         task = self.make_task(mode=STORY_OPTION_UNIQUE)
@@ -555,10 +544,8 @@ class TestAutoSkipStoryOptions(unittest.TestCase):
                 # The denial reset the streak; two fresh stable frames are needed.
                 self.assertFalse(self.run_at(task, 1101.4))
                 self.assertTrue(self.run_at(task, 1102.1))
-                task.click_box.assert_called_once()
-                box = task.click_box.call_args.args[0]
-                self.assertEqual(box.name, "option")
-                task.send_key.assert_not_called()
+                task.click_box.assert_not_called()
+                task.send_key.assert_called_once_with("f", after_sleep=0.1)
                 self.assertEqual(task._input_guard_check.call_count, 6)
 
     def test_focus_loss_during_stability_resets_the_streak(self):

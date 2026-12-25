@@ -145,11 +145,11 @@ class StoryVisualResult:
 
 @dataclass(frozen=True)
 class StoryOption:
-    """One clickable dialogue choice row in normalized canvas pixels.
+    """One selectable dialogue choice row in normalized canvas pixels.
 
     ``x`` and ``y`` are the center of the union box of all OCR fragments that
-    form the row, so clicking it selects the row as a whole instead of one
-    word inside the label.
+    form the row.  The geometry identifies the row for stability checks and
+    diagnostics; choosing an option sends the interact key and does not click.
     """
 
     text: str
@@ -167,13 +167,13 @@ class StoryOption:
             width=self.width,
             height=self.height,
             confidence=self.confidence,
-            stage="story option click",
+            stage="story option select",
         )
 
 
 @dataclass(frozen=True)
 class StoryOptionScan:
-    """Outcome of looking for clickable choice rows in one OCR reading."""
+    """Outcome of looking for selectable choice rows in one OCR reading."""
 
     options: Tuple[StoryOption, ...] = ()
     uncertain: bool = False
@@ -237,12 +237,12 @@ _OPTION_NARRATION_MARKS = re.compile(r"[。！？!?…；;]")
 
 
 def scan_story_options(mid: Sequence[StoryText] = ()) -> StoryOptionScan:
-    """Extract conservative clickable choice rows from the mid OCR region.
+    """Extract conservative selectable choice rows from the mid OCR region.
 
     Only short, single-line labels in the calibrated right-hand choice band
     can become options.  Skip/confirm/autoplay controls, narration sentences,
     spending wording, low-confidence fragments, overly wide lines and
-    overlapping rows never become clickable targets.  Any such ambiguous
+    overlapping rows never become automatic choices.  Any such ambiguous
     content makes the whole reading uncertain so callers wait for a clear,
     stable observation instead of guessing.
     """
@@ -320,7 +320,7 @@ def story_option_signature(options: Sequence[StoryOption]) -> Tuple[str, ...]:
 
 
 def choose_story_option(options: Sequence[StoryOption], mode: str) -> Optional[StoryOption]:
-    """Return the only row an automatic option click may use, else None.
+    """Return the only row an automatic option choice may use, else None.
 
     ``Auto Pick First`` may use the top row, ``Unique Only`` requires exactly
     one unambiguous row, and every other value (including ``Pause``) never

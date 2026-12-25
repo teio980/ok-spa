@@ -99,10 +99,11 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
                 "When disabled, only dialogue advancement is performed."
             ),
             STORY_OPTION_CONFIG_KEY: (
-                "How story choice menus are handled. 'Unique Only' (default) clicks a choice only when "
-                "exactly one option stays identical across consecutive OCR frames. 'Auto Pick First' "
-                "clicks the top stable option. 'Pause on Options' never clicks choices and waits for "
-                "a manual selection."
+                "How story choice menus are handled. Choices are never clicked with the mouse; the "
+                "configured interact key selects the game's current choice. 'Unique Only' (default) "
+                "sends the key only when exactly one option stays identical across consecutive OCR "
+                "frames. 'Auto Pick First' sends it for a stable option menu without moving the "
+                "cursor. 'Pause on Options' never sends it and waits for a manual selection."
             ),
         })
         self.config_type.update({
@@ -264,13 +265,13 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
         # An unknown or unreadable value fails closed to the pause policy.
         return mode if mode in STORY_OPTION_MODES else STORY_OPTION_PAUSE
 
-    def _consider_story_options(self, decision, frame_shape):
+    def _consider_story_options(self, decision):
         """Apply the stable-option policy to one OCR decision.
 
         Returns ``(handled, acted)``: ``handled`` means this reading belongs to
         option handling and no other story action may run for it; ``acted``
-        means an option click was actually sent.  No choice is clicked before
-        the same rows have been observed on consecutive OCR readings.
+        means the option key was actually sent.  No choice is made before the
+        same rows have been observed on consecutive OCR readings.
         """
         options = tuple(getattr(decision, "options", ()) or ())
         label = str(getattr(decision, "label", ""))
@@ -322,10 +323,12 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
             )
             return True, False
 
-        clicked = self._click_target(chosen.as_target(), frame_shape)
+        clicked = self._send_option_key(
+            chosen.as_target(), stage="story option select",
+        )
         if clicked:
-            # Consume the whole menu: the next automatic option click needs a
-            # changed or newly presented menu, in addition to the click cooldown.
+            # Consume the whole menu: the next automatic option key needs a
+            # changed or newly presented menu, in addition to the input cooldown.
             self._consumed_option_signature = signature
         return True, clicked
 
@@ -499,6 +502,43 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
         self._forget_story_options()
         return True
 
+    def _send_option_key(self, target, *, stage):
+        """Choose a stable story option with the interact key, without a cursor."""
+        if not self._is_foreground():
+            self._reset_option_stability()
+            record_poll(self, "focus_lost_after_match", stage=stage, kind=target.kind)
+            return False
+        guard = self._input_guard_check()
+        if not guard.ok:
+            self._reset_option_stability()
+            record_poll(self, guard.code, stage=stage, kind=target.kind,
+                        detail=guard.detail)
+            return False
+        box = self._box_from_target(target, (STORY_CANVAS_HEIGHT, STORY_CANVAS_WIDTH))
+        record_diagnostic(self, "match", stage=stage, kind=target.kind,
+                          box=describe_box(box))
+        key = keybindings.key_for("interact")
+        self.send_key(key, after_sleep=0.1)
+        self._last_click_at = time.monotonic()
+        self._skip_pending_until = 0.0
+        self._skip_pending_polls = 0
+        record_diagnostic(
+            self, "option_clicked",
+            stage=stage,
+            kind=target.kind,
+            key=key,
+            after_sleep=0.1,
+        )
+        self.info_set("Last Match", f"{target.confidence:.2f}")
+        message = (
+            f"Story option detected (confidence {target.confidence:.2f}); "
+            f"sent {key} to choose it."
+        )
+        logger.info(message)
+        self.log_info(message, notify=True)
+        self._forget_story_options()
+        return True
+
     def _click_target(self, target, frame_shape):
         # target 使用标准化剧情画布坐标，点击必须按原始帧尺寸换算回截图坐标。
         box = self._box_from_target(target, frame_shape)
@@ -612,7 +652,7 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
         )
         if decision.target is not None:
             return self._click_target(decision.target, frame_shape)
-        handled, acted = self._consider_story_options(decision, frame_shape)
+        handled, acted = self._consider_story_options(decision)
         if handled:
             return acted
         record_poll(
