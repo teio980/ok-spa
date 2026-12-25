@@ -108,8 +108,8 @@ class TestTaskUiI18n(unittest.TestCase):
             "Error": "错误",
             "Log": "日志",
             "Waiting for Combat HUD": "等待战斗界面",
-            "Resolve prompt icon detected; right-clicked to counter.":
-                "检测到化解提示图标，已右键化解。",
+            "Resolve prompt icon detected; pressed Space to counter.":
+                "检测到化解提示图标，已按空格化解。",
             "Card Game run finished (all_cleared).": "红藤卡牌运行结束（全部通关）。",
             "Card Game stopped after an unexpected RuntimeError; check the game screen before retrying.":
                 "红藤卡牌因意外错误 RuntimeError 停止；请检查游戏画面后重试。",

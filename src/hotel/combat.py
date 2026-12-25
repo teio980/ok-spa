@@ -21,7 +21,7 @@ from src.battle_vision import (
     find_locked_marker,
     find_resolve_prompt,
 )
-from src.combat_input import combat_input
+from src.combat_input import RESOLVE_KEY, combat_input
 from src.hotel import vision
 from src.task_control import is_task_cancel
 
@@ -82,10 +82,7 @@ class HotelCombat:
         return None
 
     def _respond(self, prompt):
-        if prompt == "resolve":
-            self.session.right_click()
-        else:
-            self.session.press("shift")
+        self.session.press(RESOLVE_KEY if prompt == "resolve" else "shift")
 
     def _wait_for_hud(self):
         start = self.clock()

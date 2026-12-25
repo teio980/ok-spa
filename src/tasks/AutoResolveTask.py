@@ -6,7 +6,7 @@ from src.battle_vision import (
     find_resolve_prompt,
     prompt_region_from_config,
 )
-from src.combat_input import combat_input, supports_stationary_click
+from src.combat_input import RESOLVE_KEY, combat_input
 from src.diagnostic_log import record_diagnostic
 from src.task_diagnostics import describe_box, record_poll
 from src.tasks.GameTriggerTask import GameTriggerTask
@@ -18,16 +18,17 @@ logger = Logger.get_logger(__name__)
 
 
 class AutoResolveTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
-    """Trigger task: right-click when the central 化解/prompt icon is visible."""
+    """Trigger task: press Space when the central 化解/prompt icon is visible."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.icon = task_icon("resolve")
         self.name = "Auto Resolve"
         self.description = (
-            "Right-click automatically when the right-button + '化解' icon prompt appears. "
+            "Press Space automatically when the 化解 prompt icon appears. "
             "The prompt is recognised by its icon inside the central region, not by OCR, "
-            "and the held light attack is chained back after the right-click."
+            "and the held light attack is chained back after the key press. No cursor "
+            "movement or mouse click is needed."
         )
         self.trigger_branch = "Combat Assist"
         # Prompts can be visible only briefly: poll at 25 Hz; the old 0.12 s
@@ -49,7 +50,7 @@ class AutoResolveTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             "Right": "Relative X (0-1) of the prompt search region's bottom-right corner.",
             "Bottom": "Relative Y (0-1) of the prompt search region's bottom-right corner.",
             "Match Threshold": "Minimum icon match score (0.3-0.99; default 0.60).",
-            "Click Cooldown (s)": "Minimum seconds between two automatic right-clicks.",
+            "Click Cooldown (s)": "Minimum seconds between two automatic Space presses that answer a prompt.",
         })
 
     def validate_config(self, key, value):
@@ -89,7 +90,7 @@ class AutoResolveTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         if not combat_input.can_drive(self):
             # The one-shot training flow answers this prompt itself.
             return False
-        # Avoid repeated right-clicks while the prompt is still fading out after a successful click.
+        # Avoid repeated Space presses while the prompt is still fading out after a successful response.
         cooldown = float(self.config.get("Click Cooldown (s)", 0.8))
         now = time.monotonic()
         if now - self._last_click_at < cooldown:
@@ -132,19 +133,14 @@ class AutoResolveTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
             )
             return False
         with combat_input.prompt_response():
-            if supports_stationary_click(getattr(self.executor, "interaction", None)):
-                # Pynput/PyDirect accept (-1, -1) as "click at the current
-                # cursor".  Moving onto the hint icon costs ok-script another
-                # 20 ms sleep before the press and yanks the cursor away from
-                # where Auto Battle is holding its attack.
-                self.right_click(-1, -1, after_sleep=0.05)
-            else:
-                self.right_click(match.center_x, match.center_y, after_sleep=0.05)
+            # Space resolves without moving the cursor away from Auto Battle's
+            # held attack; keep the press short and release it deterministically.
+            self.send_key(RESOLVE_KEY, down_time=0.045, after_sleep=0.05)
             self._last_click_at = time.monotonic()
             self.info_set("Last Prompt", "化解")
-            self.log_info("Resolve prompt icon detected; right-clicked to counter.", notify=True)
+            self.log_info("Resolve prompt icon detected; pressed Space to counter.", notify=True)
         record_diagnostic(
-            self, "acted", prompt="resolve", action="right_click",
-            box=describe_box(match), after_sleep=0.05,
+            self, "acted", prompt="resolve", action="send_key", key=RESOLVE_KEY,
+            box=describe_box(match), down_time=0.045, after_sleep=0.05,
         )
         return True

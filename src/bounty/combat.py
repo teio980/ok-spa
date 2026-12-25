@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import time
 from typing import Any, Callable, Optional
 
-from src.combat_input import combat_input
+from src.combat_input import RESOLVE_KEY, combat_input
 
 
 @dataclass(frozen=True)
@@ -118,28 +118,20 @@ class BountyCombatSession:
         finally:
             self._held = False
 
-    def _prompt(self, kind: str, button: str):
+    def _prompt(self, kind: str):
         """Release attack around a single prompt response, then re-hold."""
         was_held = self._held
         self._mouse_up()
         try:
             with self.coordinator.prompt_response():
-                if kind == "resolve":
-                    right = getattr(self.task, "right_click", None)
-                    if callable(right):
-                        right(-1, -1, after_sleep=0.05)
-                    else:
-                        mouse = getattr(self.task, "mouse", None)
-                        if mouse is not None and hasattr(mouse, "click"):
-                            mouse.click("right")
+                key = RESOLVE_KEY if kind == "resolve" else "shift"
+                send = getattr(self.task, "send_key", None)
+                if callable(send):
+                    send(key, down_time=0.045, after_sleep=0.05)
                 else:
-                    send = getattr(self.task, "send_key", None)
-                    if callable(send):
-                        send("shift", down_time=0.045, after_sleep=0.05)
-                    else:
-                        mouse = getattr(self.task, "keyboard", None)
-                        if mouse is not None and hasattr(mouse, "press"):
-                            mouse.press("shift")
+                    keyboard = getattr(self.task, "keyboard", None)
+                    if keyboard is not None and hasattr(keyboard, "press"):
+                        keyboard.press(key)
         finally:
             if was_held and not self._stopped():
                 try:
@@ -217,14 +209,14 @@ class BountyCombatSession:
                         if resolve is not None and dodge is None:
                             if prompt_armed["resolve"]:
                                 prompt_armed["resolve"] = False
-                                self._prompt("resolve", "right")
+                                self._prompt("resolve")
                             dodge = None
                         else:
                             prompt_armed["resolve"] = True
                         if dodge is not None and resolve is None:
                             if prompt_armed["dodge"]:
                                 prompt_armed["dodge"] = False
-                                self._prompt("dodge", "shift")
+                                self._prompt("dodge")
                         else:
                             prompt_armed["dodge"] = True
                         if resolve is None and dodge is None:

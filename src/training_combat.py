@@ -2,7 +2,7 @@
 
 The training screens reuse the game's simplified-combat controls.  A single
 held left click is not enough: the player also has to use the lit E/Q skills
-and answer the short parry (right click) and dodge (Shift) prompts.  This
+and answer the short 化解 (Space) and dodge (Shift) prompts.  This
 module only decides from a fresh 1920x1080 frame.  It never starts an action
 without proof of the timed training HUD and it owns the release timer so a
 stalled capture loop cannot leave the left button held.
@@ -82,7 +82,7 @@ def _ultimate_lit(frame, dx, dy):
 
 
 def _center_parry(hit):
-    """Right-click icon plus the centred 化解 label, with layout checks."""
+    """化解 prompt icon plus the centred label, with layout checks."""
     icon = hit("combat_parry_icon", 947, 689, 973, 721, .90)
     if icon is None:
         return False

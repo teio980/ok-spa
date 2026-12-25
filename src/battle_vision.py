@@ -136,7 +136,7 @@ _DEFAULT_PROMPT_THRESHOLD = 0.60
 # The combat keycap icons sit around (0.50, 0.70) on the 2304x1440 client.
 # Keep the default search band tight: a dialog's decorative emblem at roughly
 # (0.32, 0.45) can otherwise score as a resolve/dodge icon and cause stray
-# right-clicks / Shift presses outside combat.
+# Space / Shift presses outside combat.
 DEFAULT_PROMPT_REGION = (0.42, 0.62, 0.58, 0.76)
 _DEFAULT_PROMPT_REGION = DEFAULT_PROMPT_REGION
 # Region written by earlier releases.  Existing task configs still contain
@@ -731,7 +731,7 @@ def prompt_region_from_config(config):
 def find_prompt(frame, kind, threshold=_DEFAULT_PROMPT_THRESHOLD, region=_DEFAULT_PROMPT_REGION):
     """Return a prompt icon match, ignoring the permanently visible HUD legend.
 
-    The prompt is the *picture* of the right-click / Shift key above its label,
+    The prompt is the *picture* of the key above its label,
     not OCR text.  A Gaussian high-pass removes the changing scenery, then a
     normalised correlation compares local contrast.  Only the configured
     central-lower prompt band is searched, so both the permanent combat legend
@@ -794,7 +794,7 @@ def find_prompt(frame, kind, threshold=_DEFAULT_PROMPT_THRESHOLD, region=_DEFAUL
 
 
 def find_resolve_prompt(frame, threshold=_DEFAULT_PROMPT_THRESHOLD, region=_DEFAULT_PROMPT_REGION):
-    """Find the central right-click + ``化解`` prompt icon."""
+    """Find the central resolve prompt icon shown above ``化解``."""
     return find_prompt(frame, "resolve", threshold=threshold, region=region)
 
 

@@ -299,7 +299,7 @@ class AutoBattleTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         """Why a hold the task still tracks is gone, or None if it is intact.
 
         A manual left click releases the OS button behind the task's back, and
-        a manual Shift / right-click (dodge / resolve) makes the game drop the
+        a manual Shift / Space (dodge / resolve) makes the game drop the
         combo while the button stays down.  Neither passes through the task's
         release paths, so without this probe the hold stays "held" forever
         until a prompt response happens to release and resume it.

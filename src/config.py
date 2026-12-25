@@ -149,7 +149,7 @@ config = {
         ['src.tasks.AutoLoginTask', 'AutoLoginTask'],  # 触发任务：识别到登录界面时点击屏幕进入游戏
         ['src.tasks.AutoSkipStoryTask', 'AutoSkipStoryTask'],  # 常驻触发任务：出现剧情跳过按钮时自动点击
         ['src.tasks.AutoCollectCluesTask', 'AutoCollectCluesTask'],  # 常驻触发任务：在线索收集界面内自动点击线索
-        ['src.tasks.AutoResolveTask', 'AutoResolveTask'],  # 常驻触发任务：出现「化解」提示时自动右键
+        ['src.tasks.AutoResolveTask', 'AutoResolveTask'],  # 常驻触发任务：出现「化解」提示时自动按空格
         ['src.tasks.AutoDodgeTask', 'AutoDodgeTask'],  # 常驻触发任务：出现「闪避」提示时自动按 Shift
         ['src.tasks.AutoBattleTask', 'AutoBattleTask'],  # 常驻触发任务：锁敌、靠近并长按左键；提示仍由化解/闪避处理
         ['src.tasks.AutoMapTravelTask', 'AutoMapTravelTask'],  # 常驻触发任务：地图地点详情中自动快速移动/前往并确认

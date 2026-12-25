@@ -1310,9 +1310,6 @@ class FakeSession:
     def lock_target(self):
         self.actions.append(("lock",))
 
-    def right_click(self):
-        self.actions.append(("right_click",))
-
     def log(self, message):
         self.logs.append(message)
 
@@ -5044,9 +5041,6 @@ class FakeCombatSession:
     def mouse_up(self, key="left"):
         self.actions.append(("up", key))
 
-    def right_click(self):
-        self.actions.append("resolve")
-
     def press(self, key):
         self.actions.append(("press", key))
 
@@ -5092,7 +5086,7 @@ class TestHotelCombat(unittest.TestCase):
         self.assertEqual(session.actions, [
             "lock",
             ("down", "left"),
-            ("up", "left"), "resolve",
+            ("up", "left"), ("press", "space"),
             ("down", "left"),
             ("up", "left"), ("press", "shift"),
             ("down", "left"),

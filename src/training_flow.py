@@ -31,9 +31,9 @@ from src.camera_control import (
     turn_view,
 )
 from src.combat_input import (
+    RESOLVE_KEY,
     combat_input,
     mouse_hold_state,
-    send_lock_click,
     supports_mouse_hold_state,
 )
 from src.compat.ok_script.navigation import (
@@ -1846,10 +1846,7 @@ class TrainingFlow:
             if action is not None:
                 self.guard()
                 if action == "parry":
-                    send_lock_click(
-                        "right", hold_seconds=.045, interaction=interaction,
-                        stopped=lambda: task_stopped(self.task),
-                    )
+                    self._hold_key(RESOLVE_KEY, .05)
                 elif action == "dodge":
                     self._hold_key(keybindings.key_for("dodge"), .05)
                 elif action == "ultimate":
@@ -1861,7 +1858,7 @@ class TrainingFlow:
     def _log_combat_action(self, action):
         labels = {
             "attack": "左键长按普攻",
-            "parry": "右键格挡",
+            "parry": "空格化解",
             "dodge": "Shift 闪避",
             "ultimate": "Q 大招",
             "skill": "E 技能",

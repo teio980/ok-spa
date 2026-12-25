@@ -474,24 +474,17 @@ class TestTrainingFightIntegration(unittest.TestCase):
         flow.session = SimpleNamespace(capture=lambda: frame)
         flow._raw_shape = frame.shape
 
-        def right_click(button, hold_seconds=.045, interaction=None, *, stopped=None):
-            assert button == "right"
-            assert callable(stopped)
-            events.append(("click", button))
-
         with patch("src.training_flow.recognize", side_effect=recognize), patch(
             "src.training_flow.make_hit", return_value=lambda *_: None
         ), patch(
             "src.training_flow.combat_state", side_effect=combat_state_for
-        ), patch(
-            "src.training_flow.send_lock_click", side_effect=right_click
         ):
             result = flow._fight()
 
         self.assertEqual(result.page, "reward_walk")
         self.assertEqual(events, [
             ("key", "e"),
-            ("click", "right"),
+            ("key", "space"),
             ("key", "shift"),
             ("key", "q"),
             ("down", "left"),

@@ -508,12 +508,14 @@ class TestHostButtonProbes(unittest.TestCase):
     def test_drain_reports_only_controls_pressed_since_the_last_read(self):
         from src.combat_input import drain_interrupt_presses
 
-        patcher, reads = self._with_states({0x02: 0x0001, 0x10: 0x0001})
+        patcher, reads = self._with_states(
+            {0x02: 0x0001, 0x10: 0x0001, 0x20: 0x0001})
         with patcher:
-            self.assertEqual(drain_interrupt_presses(), ("right_button", "shift"))
-        self.assertEqual(reads, [0x02, 0x10])
+            self.assertEqual(
+                drain_interrupt_presses(), ("right_button", "shift", "space"))
+        self.assertEqual(reads, [0x02, 0x10, 0x20])
         # The down bit alone (key still held, already read) is not a new press.
-        patcher, _ = self._with_states({0x02: 0x8000, 0x10: 0x8001})
+        patcher, _ = self._with_states({0x02: 0x8000, 0x10: 0x8001, 0x20: 0x8000})
         with patcher:
             self.assertEqual(drain_interrupt_presses(), ("shift",))
         patcher, _ = self._with_states({})
@@ -537,7 +539,7 @@ class TestHostButtonProbes(unittest.TestCase):
         patcher, reads = self._with_states({0x02: 0x0001})
         with patcher:
             clear_interrupt_presses()
-        self.assertEqual(reads, [0x02, 0x10])
+        self.assertEqual(reads, [0x02, 0x10, 0x20])
 
 
 class TestWindowProbeContract(unittest.TestCase):

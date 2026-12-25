@@ -197,40 +197,42 @@ class TestOkSpaTasks(TaskTestCase):
         self.assertIsNotNone(self.auto_task.validate_config("Click Cooldown (s)", 11))
         self.assertIsNotNone(self.auto_task.validate_config("Click Cooldown (s)", True))
 
-    def test_auto_resolve_right_clicks_on_prompt(self):
+    def test_auto_resolve_presses_space_on_prompt(self):
         self.set_image(RESOLVE_IMAGE)
         with patch.object(self.auto_task, "_is_foreground", return_value=True), \
-                patch.object(self.auto_task, "right_click") as right_click:
+                patch.object(self.auto_task, "right_click") as right_click, \
+                patch.object(self.auto_task, "send_key") as send_key:
             result = self.auto_task.run()
         self.assertTrue(result)
-        right_click.assert_called_once()
-        x, y = right_click.call_args.args[:2]
-        self.assertGreater(x, 0)
-        self.assertLess(x, 1)
-        self.assertGreater(y, 0)
-        self.assertLess(y, 1)
+        right_click.assert_not_called()
+        send_key.assert_called_once_with("space", down_time=0.045, after_sleep=0.05)
         self.assertEqual(self.auto_task.info_get("Last Prompt"), "化解")
 
-    def test_auto_resolve_foreground_backend_clicks_at_current_cursor(self):
+    def test_auto_resolve_never_moves_or_clicks_the_mouse_on_any_backend(self):
         self.set_image(RESOLVE_IMAGE)
-        with patch.object(self.auto_task, "_is_foreground", return_value=True), \
-                patch("src.tasks.AutoResolveTask.supports_stationary_click",
-                      return_value=True), \
-                patch.object(self.auto_task, "right_click") as right_click:
-            self.assertTrue(self.auto_task.run())
-        right_click.assert_called_once_with(-1, -1, after_sleep=0.05)
+        for backend_supports_stationary in (False, True):
+            with self.subTest(stationary=backend_supports_stationary), \
+                    patch.object(self.auto_task, "_is_foreground", return_value=True), \
+                    patch("src.tasks.AutoResolveTask.supports_stationary_click",
+                          return_value=backend_supports_stationary, create=True), \
+                    patch.object(self.auto_task, "right_click") as right_click, \
+                    patch.object(self.auto_task, "send_key") as send_key:
+                self.auto_task._last_click_at = 0.0
+                self.assertTrue(self.auto_task.run())
+            right_click.assert_not_called()
+            send_key.assert_called_once_with("space", down_time=0.045, after_sleep=0.05)
 
     def test_auto_resolve_does_nothing_on_plain_frame(self):
         self.set_image(IMAGE)
         with patch.object(self.auto_task, "_is_foreground", return_value=True), \
-                patch.object(self.auto_task, "right_click") as right_click:
+                patch.object(self.auto_task, "send_key") as send_key:
             result = self.auto_task.run()
         self.assertFalse(result)
-        right_click.assert_not_called()
+        send_key.assert_not_called()
 
     def test_prompt_tasks_do_nothing_on_exit_confirm_dialog(self):
         self.set_image(EXIT_CONFIRM_IMAGE)
-        for task, action in ((self.auto_task, "right_click"), (self.dodge_task, "send_key")):
+        for task, action in ((self.auto_task, "send_key"), (self.dodge_task, "send_key")):
             with self.subTest(task=task.__class__.__name__), \
                     patch.object(task, "_is_foreground", return_value=True), \
                     patch.object(task, action) as send:
@@ -240,23 +242,23 @@ class TestOkSpaTasks(TaskTestCase):
     def test_auto_resolve_does_nothing_when_game_is_not_foreground(self):
         self.set_image(RESOLVE_IMAGE)
         with patch.object(self.auto_task, "_is_foreground", return_value=False), \
-                patch.object(self.auto_task, "right_click") as right_click:
+                patch.object(self.auto_task, "send_key") as send_key:
             result = self.auto_task.run()
         self.assertFalse(result)
-        right_click.assert_not_called()
+        send_key.assert_not_called()
 
     def test_auto_resolve_cooldown_prevents_double_click(self):
         self.set_image(RESOLVE_IMAGE)
         self.auto_task._last_click_at = time.monotonic()
         with patch.object(self.auto_task, "_is_foreground", return_value=True), \
-                patch.object(self.auto_task, "right_click") as right_click:
+                patch.object(self.auto_task, "send_key") as send_key:
             result = self.auto_task.run()
         self.assertFalse(result)
-        right_click.assert_not_called()
+        send_key.assert_not_called()
 
     def test_combat_discards_prompt_on_focus_loss(self):
         for task, action, clock, image in (
-                (self.auto_task, 'right_click', '_last_click_at', RESOLVE_IMAGE),
+                (self.auto_task, 'send_key', '_last_click_at', RESOLVE_IMAGE),
                 (self.dodge_task, 'send_key', '_last_press_at', DODGE_IMAGE)):
             self.set_image(image)
             with self.subTest(action=action), patch.object(task, clock, 0), \
@@ -885,7 +887,7 @@ class TestOkSpaTasks(TaskTestCase):
 
     # ---- Prompt responses release the held attack, act, then resume it ----
 
-    def test_auto_resolve_chains_held_left_attack_after_right_click(self):
+    def test_auto_resolve_chains_held_left_attack_after_space_press(self):
         self.set_image(RESOLVE_IMAGE)
         self.battle_task._holding_attack = True
         events = []
@@ -895,14 +897,14 @@ class TestOkSpaTasks(TaskTestCase):
                              side_effect=lambda **kwargs: events.append(("up", kwargs))), \
                 patch.object(self.battle_task, "mouse_down",
                              side_effect=lambda **kwargs: events.append(("down", kwargs))), \
-                patch.object(self.auto_task, "right_click",
+                patch.object(self.auto_task, "send_key",
                              side_effect=lambda *args, **kwargs: events.append(
-                                 ("right_click", args, kwargs))):
+                                 ("send_key", args, kwargs))):
             self.assertTrue(self.auto_task.run())
         self.assertEqual(events, [
             ("up", {"key": "left"}),
-            ("right_click", ((1128 + 50 / 2) / 2304, (964 + 90 / 2) / 1440),
-             {"after_sleep": 0.05}),
+            ("send_key", ("space",),
+             {"down_time": 0.045, "after_sleep": 0.05}),
             ("down", {"key": "left"}),
         ])
         self.assertTrue(self.battle_task._holding_attack)
@@ -974,7 +976,7 @@ class TestOkSpaTasks(TaskTestCase):
                 patch.object(self.battle_task, "_is_foreground", return_value=True), \
                 patch.object(self.battle_task, "mouse_up"), \
                 patch.object(self.battle_task, "mouse_down") as mouse_down, \
-                patch.object(self.auto_task, "right_click",
+                patch.object(self.auto_task, "send_key",
                              side_effect=RuntimeError("input failed")):
             with self.assertRaises(RuntimeError):
                 self.auto_task.run()
@@ -998,9 +1000,9 @@ class TestOkSpaTasks(TaskTestCase):
                       side_effect=lambda: clock[0]), \
                 patch.object(task, "mouse_up") as mouse_up, \
                 patch.object(task, "mouse_down") as mouse_down, \
-                patch.object(self.auto_task, "right_click") as right_click:
+                patch.object(self.auto_task, "send_key") as send_key:
             self.assertTrue(self.auto_task.run())
-            right_click.assert_called_once()
+            send_key.assert_called_once_with("space", down_time=0.045, after_sleep=0.05)
             mouse_up.assert_called_once_with(key="left")
             mouse_down.assert_called_once_with(key="left")
             self.assertTrue(task._holding_attack)
@@ -1027,23 +1029,24 @@ class TestOkSpaTasks(TaskTestCase):
         self.set_image(RESOLVE_IMAGE)
         with patch.object(self.auto_task, "_is_foreground", return_value=True), \
                 patch.object(self.dodge_task, "_is_foreground", return_value=True), \
-                patch.object(self.auto_task, "right_click") as right_click, \
-                patch.object(self.dodge_task, "send_key") as send_key:
+                patch.object(self.auto_task, "send_key") as resolve_key, \
+                patch.object(self.dodge_task, "send_key") as dodge_key:
             self.assertTrue(self.auto_task.run())
             self.assertFalse(self.dodge_task.run())
-        right_click.assert_called_once()
-        send_key.assert_not_called()
+        resolve_key.assert_called_once_with("space", down_time=0.045, after_sleep=0.05)
+        dodge_key.assert_not_called()
 
         self.dodge_task._last_press_at = 0.0
         self.set_image(DODGE_IMAGE)
         with patch.object(self.auto_task, "_is_foreground", return_value=True), \
                 patch.object(self.dodge_task, "_is_foreground", return_value=True), \
-                patch.object(self.auto_task, "right_click") as right_click, \
-                patch.object(self.dodge_task, "send_key") as send_key:
+                patch.object(self.auto_task, "send_key") as resolve_key, \
+                patch.object(self.dodge_task, "send_key") as dodge_key:
             self.assertTrue(self.dodge_task.run())
             self.assertFalse(self.auto_task.run())
-        right_click.assert_not_called()
-        send_key.assert_called_once()
+        resolve_key.assert_not_called()
+        dodge_key.assert_called_once()
+        self.assertEqual(dodge_key.call_args.args, ("shift",))
 
     # ---- A hold interrupted outside the task is noticed and re-established ----
 

@@ -1,7 +1,7 @@
 """Coordinate the held light attack with dodge / resolve prompt responses.
 
 The game's simplified combat expects a held left mouse button for its combo.
-Shift (dodge) and right-click (resolve) interrupt that hold, so prompt tasks
+Shift (dodge) and Space (resolve) interrupt that hold, so prompt tasks
 temporarily release the button, send their own input, then let AutoBattle
 press and hold left again immediately after the response.
 """
@@ -181,12 +181,18 @@ def refresh_mouse_hold(interaction, key="left"):
         return False
 
 
+# The key shared by every automatic and manual ``化解`` response.  Keeping it
+# in one place prevents the trigger, bounty, hotel and training paths from
+# drifting back to a cursor-moving right-click.
+RESOLVE_KEY = "space"
+
 # GetAsyncKeyState virtual-key codes for controls that break a held combo.
-# Right-click is Resolve and Shift is Dodge: a manual press of either makes
-# the game drop the combo even though our left button is still physically
-# down.  The left button itself is tracked separately.
+# Space is Resolve and Shift is Dodge: a manual press of either makes the
+# game drop the combo even though our left button is still physically down.
+# A manual right-click still resolves in game and is tracked as well.  The
+# left button itself is tracked separately.
 _LEFT_BUTTON_VK = 0x01
-_INTERRUPT_KEYS = (("right_button", 0x02), ("shift", 0x10))
+_INTERRUPT_KEYS = (("right_button", 0x02), ("shift", 0x10), ("space", 0x20))
 _KEY_DOWN = 0x8000
 _KEY_PRESSED_SINCE_LAST = 0x0001
 
@@ -219,11 +225,12 @@ def drain_interrupt_presses():
     """Names of dodge/resolve controls pressed since the previous call.
 
     ``GetAsyncKeyState`` sets the low bit once per press, for real and
-    synthetic input alike, and clears it when read.  A user tapping Shift or
-    right-click during AutoBattle's hold breaks the game's combo; reporting
-    that press lets AutoBattle release and re-press left to start a new one.
-    The low bit (not the down bit) is used so holding a key down does not
-    re-trigger on every poll.  Returns None when the OS state cannot be read.
+    synthetic input alike, and clears it when read.  A user tapping Shift,
+    Space or right-click during AutoBattle's hold breaks the game's combo;
+    reporting that press lets AutoBattle release and re-press left to start a
+    new one.  The low bit (not the down bit) is used so holding a key down
+    does not re-trigger on every poll.  Returns None when the OS state cannot
+    be read.
     """
     pressed = []
     for name, vk in _INTERRUPT_KEYS:

@@ -76,11 +76,6 @@ class HotelSession(ForegroundSession):
         finally:
             self._down_buttons.discard(normalized)
 
-    def right_click(self):
-        self._ensure_running()
-        self.task.right_click(-1, -1, after_sleep=0.05)
-        self._ensure_running()
-
     def lock_target(self):
         self._ensure_running()
         from src.combat_input import send_lock_click
