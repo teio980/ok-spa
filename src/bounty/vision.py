@@ -29,6 +29,7 @@ from .rules import (
     min_wait_seconds,
     normalize_title,
     parse_enemy_count,
+    simplify_ocr,
 )
 
 # Reference coordinate areas (1920x1080), left, top, right, bottom.
@@ -112,6 +113,7 @@ def _to_word(box: Any, offset_x: float = 0.0, offset_y: float = 0.0, scale: floa
     text = _box_text(box)
     if not text:
         return None
+    text = simplify_ocr(text)
     left = _box_number(box, "x") / scale + offset_x
     top = _box_number(box, "y") / scale + offset_y
     width = _box_number(box, "width") / scale
@@ -195,7 +197,7 @@ class BountyVision:
         clue_words = _in_area(words, CLUE_AREA)
         clue_merged = _merged(clue_words) or merged
         clue_progress = None
-        match = re.search(r"(\d)\s*[/／]\s*(\d)", clue_merged)
+        match = re.search(r"(?<!\d)(\d{1,2})\s*[/／]\s*(\d{1,2})(?!\d)", clue_merged)
         if ("线索" in clue_merged or "线索" in merged) and match:
             clue_progress = match.group(0).replace("／", "/")
         is_clue = has_finish or ("点击收集线索" in merged) or (
@@ -218,6 +220,8 @@ class BountyVision:
             page = Page.COMBAT
         elif result is not None:
             page = Page.RESULT
+        elif self._looks_like_menu(words):
+            page = Page.MENU
         elif is_clue:
             page = Page.CLUE
         elif confirm_word is not None and has_question:
@@ -240,8 +244,6 @@ class BountyVision:
             page = Page.MENU_ENTRY
         elif self._looks_like_world(words, has_board_prompt, has_talk, has_challenge):
             page = Page.WORLD
-        elif self._looks_like_menu(words):
-            page = Page.MENU
         elif "加载中" in merged or "正在加载" in merged:
             page = Page.LOADING
 

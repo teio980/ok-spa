@@ -106,13 +106,24 @@ class FakeNavigator:
         if not self.waits:
             raise AssertionError(f"no scripted wait for {missing}")
         obs = self.waits.pop(0)
-        if check(obs) is None:
+        result = check(obs)
+        if result is None:
             raise AssertionError(f"scripted observation failed predicate {missing}: {obs}")
-        return obs
+        # Match the real navigator: wait() returns the truthy value produced by
+        # the predicate, which is not always the observation itself.
+        return result
 
     def travel(self, name, still):
         self.calls.append(("travel", name))
         return BountyObservation(page=Page.WORLD)
+
+    def act(self, action, still, check, missing=None, **kwargs):
+        action()
+        return self.wait(check, kwargs.get("seconds", 12.0), missing)
+
+    def open_board(self):
+        self.calls.append(("open_board",))
+        return BountyObservation(page=Page.BOARD)
 
     def choose(self):
         self.calls.append(("choose",))
@@ -198,7 +209,15 @@ class RunnerSuccessTests(unittest.TestCase):
         self.assertIn(("travel", "track"), nav.calls)
         self.assertIn(("click", 1020, 1005), nav.calls)  # result button word center
         self.assertIn(("click", 537, 500), nav.calls)
+        self.assertIn(("click", 1155, 729), nav.calls)  # accept button word center
         self.assertIn(("leave",), nav.calls)
+
+    def test_case_state_reads_held_and_empty_without_rechecking_a_string(self):
+        nav = FakeNavigator(waits=[held_case(), empty_case()])
+        runner = BountyRunner(nav, plan=BountyPlan(max_bounties=0))
+
+        self.assertEqual(runner._case_state(), "held")
+        self.assertEqual(runner._case_state(), "empty")
 
     def test_empty_board_at_limit_ends_without_picking_or_refighting(self):
         nav = FakeNavigator(waits=[empty_case()], pick=None)
@@ -206,7 +225,17 @@ class RunnerSuccessTests(unittest.TestCase):
         result = runner.run()
         self.assertEqual(result.completed, ())
         self.assertIn("没有可接", result.reason)
-        self.assertEqual(nav.calls, [("leave",), ("open_case",), ("pick_slot", 0), ("leave",)])
+        self.assertEqual(
+            nav.calls,
+            [
+                ("leave",),
+                ("open_case",),
+                ("travel", "board"),
+                ("open_board",),
+                ("pick_slot", 0),
+                ("leave",),
+            ],
+        )
 
     def test_configured_combat_timeout_is_clamped(self):
         nav = FakeNavigator(waits=[empty_case()], pick=None)
@@ -276,7 +305,7 @@ class RunnerClueTests(unittest.TestCase):
         with self.assertRaisesRegex(NavigationError, "对话没有结束"):
             runner.run()
         self.assertIsNone(driver.observe_kwargs)
-        self.assertNotIn(("travel", "board"), nav.calls)
+        self.assertNotIn(("click", 1020, 1005), nav.calls)
 
     def test_observation_not_done_does_not_click_finish(self):
         panel = TargetPanel("哈曼特三号", ready=True, locked=False, fight=False)

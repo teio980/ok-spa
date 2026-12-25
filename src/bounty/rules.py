@@ -32,6 +32,26 @@ _SKIP_SPLIT = re.compile(r"[,，;；、\r\n]+")
 _SUCCESS_OUTCOMES = ("悬赏目标已达成", "悬赏目标已发现", "追踪结论已归纳")
 _ACTION_PRIORITY = ("复苏", "前往", "查看其他悬赏")
 
+# OCR occasionally returns a Traditional form of a Simplified UI label (for
+# example 未发现悬賞目标).  Normalize the characters used by bounty screens
+# before any text comparison so one stray variant cannot hide a button.
+_OCR_SIMPLIFIED = str.maketrans({
+    "懸": "悬", "賞": "赏", "緝": "缉", "錄": "录", "發": "发", "現": "现",
+    "標": "标", "敵": "敌", "預": "预", "覽": "览", "蹤": "踪", "調": "调",
+    "動": "动", "確": "确", "認": "认", "對": "对", "話": "话", "結": "结",
+    "觀": "观", "萬": "万", "欄": "栏", "尋": "寻", "達": "达", "戰": "战",
+    "鬥": "斗", "敗": "败", "復": "复", "蘇": "苏", "簡": "简", "擊": "击",
+    "過": "过", "劇": "剧", "開": "开", "啟": "启", "關": "关", "閉": "闭",
+    "點": "点", "擊": "击", "選": "选", "擇": "择", "查": "查", "線": "线",
+    "索": "索", "進": "进", "度": "度", "獎": "奖", "勵": "励", "圖": "图",
+    "鑑": "鉴", "別": "别", "異": "异", "常": "常", "確": "确", "認": "认",
+})
+
+
+def simplify_ocr(text: str) -> str:
+    """Map Traditional OCR lookalikes used on bounty pages to Simplified."""
+    return str(text).translate(_OCR_SIMPLIFIED)
+
 
 @dataclass(frozen=True, init=False)
 class BountyPlan:

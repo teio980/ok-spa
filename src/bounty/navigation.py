@@ -29,7 +29,6 @@ POLL_SECONDS = 0.1
 BOARD_REFRESH_MARGIN_SECONDS = 2
 MAX_REFRESH_WAIT_SECONDS = 360
 
-_MISSING = object()
 KNOWN_PLACES = (Page.WORLD, Page.MENU, Page.MENU_ENTRY, Page.BOARD, Page.CASE)
 PANEL_PAGES = (Page.PANEL, Page.CASE)
 
@@ -175,21 +174,15 @@ class BountyNavigator:
         self.press("esc", down_time=0.08, after_sleep=0.35)
 
     def _wait_until(self, check, until: float):
-        last = _MISSING
         seen = 0
         while True:
             self.guard()
             value = check(self.observe())
             if value:
-                if value == last:
-                    seen += 1
-                else:
-                    last = value
-                    seen = 1
+                seen += 1
                 if seen >= 2:
                     return value
             else:
-                last = _MISSING
                 seen = 0
             now = self.now()
             if now >= until:
@@ -197,13 +190,15 @@ class BountyNavigator:
             self.sleep(min(POLL_SECONDS, max(0.001, until - now)))
 
     def wait(self, check, seconds: float, missing: Optional[str] = None):
-        """Wait for one truthy value on two consecutive frames.
+        """Wait for the check to be truthy on two consecutive frames.
 
         Even a zero-second wait reads two frames. A timeout returns None unless
-        ``missing`` names the failure message.
+        ``missing`` names the failure message. The checked value may be a fresh
+        observation/word each frame, so stability counts consecutive truthy
+        frames instead of comparing frame payloads (OCR confidences and extra
+        boxes vary between two reads of the same screen).
         """
         deadline = self.now() + max(0.0, float(seconds))
-        last = _MISSING
         seen = 0
         samples = 0
         while True:
@@ -211,15 +206,10 @@ class BountyNavigator:
             value = check(self.observe())
             samples += 1
             if value:
-                if value == last:
-                    seen += 1
-                else:
-                    last = value
-                    seen = 1
+                seen += 1
                 if seen >= 2:
                     return value
             else:
-                last = _MISSING
                 seen = 0
             now = self.now()
             if samples >= 2 and now >= deadline:
@@ -256,10 +246,11 @@ class BountyNavigator:
     # -------------------------------------------------------- page reading
     @staticmethod
     def place(obs: BountyObservation) -> Optional[Page]:
-        if obs.page in (Page.BOARD, Page.CASE, Page.WORLD, Page.MENU, Page.MENU_ENTRY):
+        if obs.page in (
+            Page.BOARD, Page.CASE, Page.DETAIL, Page.PANEL, Page.WORLD,
+            Page.MENU, Page.MENU_ENTRY,
+        ):
             return obs.page
-        if obs.page == Page.PANEL:
-            return Page.CASE
         return None
 
     def where(self, seconds: float = 15.0) -> Page:
@@ -292,6 +283,16 @@ class BountyNavigator:
         here = self.where(15.0)
         if here == Page.CASE:
             return
+        if here in (Page.DETAIL, Page.PANEL):
+            # A poster detail or target panel can be left open after an
+            # interrupted attempt; Escape closes it, then re-read below.
+            self.act(
+                self.press_escape,
+                still=lambda obs, expected=here: self.place(obs) == expected,
+                check=self._changed_place(here),
+                missing="没有关闭当前悬赏页面",
+            )
+            return self.open_case()
         if here == Page.BOARD:
             self.act(
                 lambda: self.click(*CASE_BUTTON, delay=0.2),
@@ -314,7 +315,9 @@ class BountyNavigator:
             here = self.act(
                 lambda: self.click(*MENU_NEXT, delay=0.25),
                 still=lambda obs: self.place(obs) == Page.MENU,
-                check=lambda obs: self.place(obs) == Page.MENU_ENTRY,
+                check=lambda obs: (
+                    Page.MENU_ENTRY if self.place(obs) == Page.MENU_ENTRY else None
+                ),
                 missing="主菜单第二页没找到「悬赏缉录」",
             )
         if here != Page.MENU_ENTRY:
@@ -461,22 +464,16 @@ class BountyNavigator:
             self._rest(seconds, on_wait=on_wait, say=say)
 
     def _wait_for_observation(self, predicate):
-        last = _MISSING
         seen = 0
         while True:
             self.guard()
             obs = self.observe()
             value = predicate(obs)
             if value:
-                if value == last:
-                    seen += 1
-                else:
-                    last = value
-                    seen = 1
+                seen += 1
                 if seen >= 2:
                     return obs
             else:
-                last = _MISSING
                 seen = 0
             self.sleep(POLL_SECONDS)
 

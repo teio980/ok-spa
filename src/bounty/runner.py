@@ -118,8 +118,10 @@ class BountyRunner:
                 return "empty"
             return None
 
-        obs = self.nav.wait(check, 6.0, "没读出现在的悬赏")
-        return check(obs)
+        # BountyNavigator.wait returns the truthy value produced by its check,
+        # not the frame observation itself. This check already normalizes that
+        # value to the case state, so do not feed it back as an observation.
+        return self.nav.wait(check, 6.0, "没读出现在的悬赏")
 
     @staticmethod
     def _unique_word(obs, token: str):
@@ -143,21 +145,23 @@ class BountyRunner:
     # --------------------------------------------------------------- actions
     def _take(self, index: int, name: str) -> None:
         self._say(f"正在接取悬赏：{name}")
-        self.nav.click(*POSTER_POINTS[index], delay=0.2)
-        accept_obs = self.nav.wait(
-            lambda obs: next(
-                (w for w in obs.words if "接取悬赏令" in w.compact and w.center_y > 600),
-                None,
-            ),
-            8.0,
-            f"没有打开「{name}」的悬赏令",
-        )
-        accept = next(
-            w for w in accept_obs.words
-            if "接取悬赏令" in w.compact and w.center_y > 600
-        )
-        self.nav.click(*accept.center, delay=0.3)
+        def accept_button(obs):
+            matches = [
+                w for w in obs.words
+                if "接取悬赏令" in w.compact and w.center_y > 600
+            ]
+            return matches[0] if len(matches) == 1 else None
 
+        # The booth may still be finishing its opening animation right after
+        # Page.BOARD is recognized; a single click can be ignored.  Keep
+        # clicking the poster only while the board is still showing without
+        # the accept button, and stop as soon as the detail panel opens.
+        accept = self.nav.act(
+            lambda: self.nav.click(*POSTER_POINTS[index], delay=0.25),
+            still=lambda obs: obs.page == Page.BOARD and accept_button(obs) is None,
+            check=accept_button,
+            missing=f"没有打开「{name}」的悬赏令",
+        )
         def accepted(obs):
             if obs.page in (Page.CASE, Page.PANEL):
                 return Page.CASE
@@ -167,7 +171,16 @@ class BountyRunner:
                     return Page.BOARD
             return None
 
-        self.nav.wait(accepted, CASE_TIMEOUT, f"没有确认接到「{name}」")
+        # The accept button can likewise ignore a click while the detail panel
+        # is still settling. Retry it only while the accept button remains on
+        # screen and the board still has not confirmed the new case.
+        self.nav.act(
+            lambda: self.nav.click(*accept.center, delay=0.3),
+            still=lambda obs: accept_button(obs) is not None,
+            check=accepted,
+            missing=f"没有确认接到「{name}」",
+            seconds=CASE_TIMEOUT,
+        )
 
     def _reach(self, panel: TargetPanel) -> bool:
         title = panel.title or ""
@@ -299,12 +312,18 @@ class BountyRunner:
         self.done.clear()
         self._current = None
         self.nav.leave()
-        self.nav.open_case()
         while True:
+            # The board stays open after accepting a poster, so return to the
+            # case file before reading held/empty state on every iteration.
+            self.nav.open_case()
             state = self._case_state()
             if state == "empty":
                 if self.plan.max_bounties and len(self.done) >= self.plan.max_bounties:
                     return self._finish(f"已做到设定的 {self.plan.max_bounties} 个悬赏")
+                # An empty case file is not the board: use its
+                # "前往万事公契栏" shortcut, teleport, then open the booth.
+                self.nav.travel("board", lambda obs: obs.page == Page.CASE)
+                self.nav.open_board()
                 picked = self.nav.pick_slot(
                     self.plan,
                     say=lambda left: self._say(f"等告示板刷新，约 {int(left)} 秒"),

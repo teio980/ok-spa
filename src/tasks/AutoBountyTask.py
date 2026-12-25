@@ -77,7 +77,7 @@ class AutoBountyTask(ForegroundGuard, MyBaseTask):
             if "停止" in str(error):
                 self.log_info(f"Auto Bounty stopped: {error}")
             else:
-                logger.warning("Auto Bounty failed: %s", error)
+                logger.warning(f"Auto Bounty failed: {error}")
                 self.log_error(f"Auto Bounty failed: {error}")
 
 
