@@ -1,8 +1,9 @@
-"""Optional read-only task log panel shown above the game window.
+"""Optional read-only task log panel shown over the game and ok-spa windows.
 
 The panel only observes logging output.  It has no input controls, is excluded
-from hit testing, never activates on show, and hides whenever the game window
-is not the uncovered window at the panel's centre.
+from hit testing, never activates on show, and stays visible while the option
+is enabled and the game window is available.  It must remain visible when the
+ok-spa window covers the game, because one-click daily runs are started there.
 """
 from __future__ import annotations
 
@@ -169,20 +170,24 @@ def _win_rect(hwnd):
         return None
 
 
-def _game_is_uncovered(hwnd, x: int, y: int) -> bool:
-    try:
-        import ctypes
-        from ctypes import wintypes
+def overlay_placement(enabled: bool, game_rect, line_count: int):
+    """Return ``(x, y, width, height)`` for a visible overlay, else ``None``.
 
-        user32 = ctypes.windll.user32
-        point = wintypes.POINT(int(x), int(y))
-        under = user32.WindowFromPoint(point)
-        if not under:
-            return False
-        GA_ROOT = 2
-        return user32.GetAncestor(under, GA_ROOT) == user32.GetAncestor(hwnd, GA_ROOT)
-    except Exception:
-        return False
+    Visibility depends only on the persisted option and an available game
+    client area.  In particular it does not depend on which window is on top:
+    one-click daily is started from the ok-spa window, which may cover the game
+    while the task is running.
+    """
+    if not enabled or game_rect is None:
+        return None
+    gx, gy, gw, gh = game_rect
+    width = max(360, min(660, int(gw * 0.36)))
+    height = 54 + max(1, int(line_count)) * 25 + 18
+    x = gx + 18
+    y = gy + gh - height - 210
+    if y < gy + 18:
+        y = gy + 18
+    return x, y, width, height
 
 
 def _make_window():
@@ -262,18 +267,12 @@ def _make_window():
             if rect is None:
                 self.hide()
                 return
-            gx, gy, gw, gh = rect
-            width = max(360, min(660, int(gw * 0.36)))
             lines = default_log_feed().visible(DISPLAY_LINES)
-            height = 54 + max(1, len(lines)) * 25 + 18
-            x = gx + 18
-            y = gy + gh - height - 210
-            if y < gy + 18:
-                y = gy + 18
-            cx, cy = gx + gw // 2, gy + gh // 2
-            if not _game_is_uncovered(hwnd, cx, cy):
+            placement = overlay_placement(enabled, rect, len(lines))
+            if placement is None:
                 self.hide()
                 return
+            x, y, width, height = placement
             if self._shown_for != (x, y, width, height):
                 self.setGeometry(x, y, width, height)
                 self._shown_for = (x, y, width, height)

@@ -93,9 +93,10 @@ log_overlay_option = ConfigOption(
     config_description={
         LOG_OVERLAY_ENABLED_KEY: (
             "Off by default. When enabled, a read-only panel shows recent user-facing "
-            "task log messages above the game window. It ignores mouse input and never "
+            "task log messages in a floating window over the game and ok-spa, so logs "
+            "stay visible during one-click daily runs. It ignores mouse input and never "
             "takes focus. Press F8 to toggle it; while it is on, F8 is reserved by "
-            "ok-spa. The panel hides when the game window is covered or unavailable."
+            "ok-spa. The panel hides when the game window is minimized or unavailable."
         ),
     },
 )

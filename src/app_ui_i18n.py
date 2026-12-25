@@ -103,8 +103,8 @@ _APP_ZH = {
     # Optional read-only task log overlay.
     "Log Overlay": "日志小窗",
     "Show Read-only Task Log Overlay (F8)": "显示只读任务日志小窗（F8）",
-    "Off by default. When enabled, a read-only panel shows recent user-facing task log messages above the game window. It ignores mouse input and never takes focus. Press F8 to toggle it; while it is on, F8 is reserved by ok-spa. The panel hides when the game window is covered or unavailable.": (
-        "默认关闭。开启后在游戏窗口上方显示只读小窗，展示最近的任务日志；鼠标点击会穿透，不会抢占焦点。按 F8 可切换，开启期间 F8 由 ok-spa 占用；游戏窗口被遮挡或不可见时自动隐藏。"
+    "Off by default. When enabled, a read-only panel shows recent user-facing task log messages in a floating window over the game and ok-spa, so logs stay visible during one-click daily runs. It ignores mouse input and never takes focus. Press F8 to toggle it; while it is on, F8 is reserved by ok-spa. The panel hides when the game window is minimized or unavailable.": (
+        "默认关闭。开启后在游戏与 ok-spa 窗口上方显示只读浮窗，展示最近的任务日志，一键日常运行时也能看到；鼠标点击会穿透，不会抢占焦点。按 F8 可切换，开启期间 F8 由 ok-spa 占用；游戏窗口最小化或不可用时自动隐藏。"
     ),
     # Basic options: groups and fields.
     "Auto Start Game When App Starts": "启动应用时自动启动游戏",

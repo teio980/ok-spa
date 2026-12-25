@@ -24,6 +24,21 @@ class TestLogOverlayHelpers(unittest.TestCase):
         self.assertTrue(redact_text("x" * 300).endswith("…"))
         self.assertEqual(len(redact_text("x" * 300)), 120)
 
+    def test_overlay_stays_visible_when_ok_spa_covers_game(self):
+        from src.log_overlay import overlay_placement
+
+        game_rect = (258, 170, 1920, 1080)
+        self.assertEqual(
+            overlay_placement(True, game_rect, 7), (276, 793, 660, 247)
+        )
+        # A disabled option or a minimized/unavailable game hides the panel.
+        self.assertIsNone(overlay_placement(False, game_rect, 7))
+        self.assertIsNone(overlay_placement(True, None, 7))
+        # Waiting for the first log line still reserves one row.
+        self.assertEqual(
+            overlay_placement(True, (0, 0, 1000, 300), 0), (18, 18, 360, 97)
+        )
+
     def test_task_log_translation(self):
         self.assertEqual(
             translate_log("AutoBountyTask", "完成第 1 个悬赏"),
