@@ -259,9 +259,12 @@ class DailyTrainingOptions(QWidget):
 
     def refresh_pending_status(self) -> None:
         """Show whether a charge record is blocking the next training claim."""
+        from src.pending_entry import pending_summary
+
         snapshot = self._ledger.snapshot()
-        count = len(snapshot.pending)
-        if snapshot.corrupt:
+        summary = pending_summary(snapshot)
+        count = summary.count
+        if summary.state == "corrupt":
             self.pending_label.setText(_tr(
                 "待核记录文件无法读取，历练领取已暂停。请先修复或恢复该文件，不要直接删除。",
                 "The pending-record file cannot be read, so training claims are paused. "
@@ -272,7 +275,7 @@ class DailyTrainingOptions(QWidget):
                 "打开待核记录窗口查看损坏文件的信息与保留的副本路径。",
                 "Open the pending-record window for the damaged file's details and preserved copy path.",
             )
-        elif count:
+        elif summary.state == "pending":
             self.pending_label.setText(_tr(
                 f"{count} 条待核记录，历练领取已暂停；请进入游戏核对后逐条归档。",
                 f"{count} pending record(s); training claims are paused. "

@@ -9,8 +9,11 @@ Most options can be changed on the Settings and Tasks pages in ok-spa. There is 
 | Start, pause, or resume execution | `F9` |
 | Pause or resume all tasks globally | `F10` |
 | Stop execution and clear one-time tasks in the queue | `Ctrl+Alt+F8` |
+| Show or hide the task log overlay (when enabled) | `F8` |
 
 Pressing `F9` to start, pause, resume, or cancel a launch also shows a system tray notification stating whether ok-spa is **On** or **Off**. Clicking the run button in the window does not send this notification. No tray notification appears when system tray notifications are turned off in the notification settings.
+
+The **task log overlay** is configured under **Settings → Log Overlay → Show Read-only Task Log Overlay (F8)** and is off by default. When enabled, a read-only floating panel above the game window lists recent task progress, warnings, and errors. It never receives mouse clicks or takes focus, and hides automatically when the game window is covered, minimized, or unavailable. Press `F8` to toggle the option; while it is on, `F8` is registered by ok-spa. If another program occupies it, the log reports the hotkey registration failure and `F9`, `F10`, and `Ctrl+Alt+F8` are unaffected. The panel shows a short recent-message feed only: it does not replace the full run log and does not change log files or screenshots.
 
 Background trigger tasks each have their own switch. Once turned off, a trigger stays off and does not turn back on just because the executor is still running.
 

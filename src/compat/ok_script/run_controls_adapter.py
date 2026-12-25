@@ -277,6 +277,75 @@ def release_pause_hotkey():
         hotkey.release()
 
 
+class OverlayHotkey(QAbstractNativeEventFilter):
+    """Application-wide F8 toggle for the optional read-only log panel."""
+
+    HOTKEY_ID = 0x5343
+    WM_HOTKEY = 0x0312
+    MODIFIERS = 0x4000  # MOD_NOREPEAT, no modifiers on plain F8
+    VK_F8 = 0x77
+
+    def install(self):
+        app = QCoreApplication.instance()
+        if app is None:
+            return False
+        if not _register_hotkey(self.HOTKEY_ID, self.MODIFIERS, self.VK_F8):
+            return False
+        app.installNativeEventFilter(self)
+        app.aboutToQuit.connect(self.release)
+        return True
+
+    def release(self):
+        app = QCoreApplication.instance()
+        if app is not None:
+            app.removeNativeEventFilter(self)
+        _unregister_hotkey(self.HOTKEY_ID)
+
+    def nativeEventFilter(self, event_type, message):
+        if bytes(event_type) in (b'windows_generic_MSG', b'windows_dispatcher_MSG'):
+            msg = wintypes.MSG.from_address(int(message))
+            if msg.message == self.WM_HOTKEY and msg.wParam == self.HOTKEY_ID:
+                try:
+                    from src.log_overlay import toggle_log_overlay
+
+                    toggle_log_overlay()
+                except Exception:
+                    logger.exception("F8 log overlay toggle failed")
+                return True, 0
+        return False, 0
+
+
+_overlay_hotkey: OverlayHotkey | None = None
+
+
+def install_overlay_hotkey():
+    """Register the F8 overlay toggle once; failure leaves other hotkeys intact."""
+    global _overlay_hotkey
+    if _overlay_hotkey is not None:
+        return _overlay_hotkey
+    hotkey = OverlayHotkey()
+    try:
+        installed = hotkey.install()
+    except Exception as exc:
+        logger.error(f"Could not register F8 log overlay hotkey: {exc}")
+        return None
+    if not installed:
+        logger.error(
+            "Could not register F8 log overlay hotkey; it may be occupied by another application."
+        )
+        return None
+    _overlay_hotkey = hotkey
+    return hotkey
+
+
+def release_overlay_hotkey():
+    """Release the F8 overlay toggle (tests and application shutdown)."""
+    global _overlay_hotkey
+    hotkey, _overlay_hotkey = _overlay_hotkey, None
+    if hotkey is not None:
+        hotkey.release()
+
+
 # ---------------------------------------------------------------------------
 # Monitor installation
 # ---------------------------------------------------------------------------
@@ -330,5 +399,16 @@ def install_run_monitors(owner):
     pause_hotkey = install_pause_hotkey()
     if pause_hotkey is not None:
         owner.pause_hotkey = pause_hotkey
+    # The optional log panel is independent from the hotkey: even if F8 is
+    # occupied, the configured panel still follows the game window.
+    try:
+        from src.log_overlay import install_log_overlay
+
+        owner.log_overlay = install_log_overlay()
+    except Exception:
+        logger.exception("Could not install the read-only log overlay")
+    overlay_hotkey = install_overlay_hotkey()
+    if overlay_hotkey is not None:
+        owner.overlay_hotkey = overlay_hotkey
     owner._run_monitors_installed = True
     return True

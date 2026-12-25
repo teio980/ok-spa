@@ -510,6 +510,10 @@ def _tasks_page_class():
             top = self.layout().itemAt(0).layout()
             top.insertWidget(0, self.task_back_button, 0, Qt.AlignmentFlag.AlignVCenter)
             self.task_back_button.hide()
+            from src.pending_entry import PendingReviewButton
+
+            self.global_pending_button = PendingReviewButton(self)
+            top.addWidget(self.global_pending_button)
             self._responsive_ready = True
             self._sync_task_responsive_layout()
             QTimer.singleShot(0, self, self._sync_task_responsive_layout)

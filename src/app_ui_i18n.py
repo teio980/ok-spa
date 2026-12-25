@@ -100,6 +100,12 @@ _APP_ZH = {
         "开启后，自动截图、点击截图、手动截图、MCP 截图以及通知外发的图片中的 UID 会用黑色纯色遮挡；游戏识别仍使用原始画面。仅当画面确认为 16:9 且四边没有暗色留边时，才按固定 UID 区域遮挡；其他布局会保存为空白占位图，避免 UID 偏移后漏遮。模板采集、日志和报告不会打码，请勿公开未打码的模板采集图片。"
     ),
     "Mask Private Info in Screenshots": "在截图中遮挡隐私信息",
+    # Optional read-only task log overlay.
+    "Log Overlay": "日志小窗",
+    "Show Read-only Task Log Overlay (F8)": "显示只读任务日志小窗（F8）",
+    "Off by default. When enabled, a read-only panel shows recent user-facing task log messages above the game window. It ignores mouse input and never takes focus. Press F8 to toggle it; while it is on, F8 is reserved by ok-spa. The panel hides when the game window is covered or unavailable.": (
+        "默认关闭。开启后在游戏窗口上方显示只读小窗，展示最近的任务日志；鼠标点击会穿透，不会抢占焦点。按 F8 可切换，开启期间 F8 由 ok-spa 占用；游戏窗口被遮挡或不可见时自动隐藏。"
+    ),
     # Basic options: groups and fields.
     "Auto Start Game When App Starts": "启动应用时自动启动游戏",
     "Exit App when Game Exits": "游戏退出时同时退出应用",

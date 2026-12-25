@@ -681,15 +681,11 @@ class CompactTaskSettings(QWidget):
 
     def _refresh_claims(self):
         from src.pending_charges import default_ledger
+        from src.pending_entry import pending_summary
 
         snapshot = default_ledger().snapshot()
-        if snapshot.corrupt:
-            text = _tr("待核文件异常，领奖已暂停", "Claim ledger unreadable — claims paused")
-        elif snapshot.pending:
-            count = len(snapshot.pending)
-            text = _tr(f"核对待核记录（{count}）", f"Review pending records ({count})")
-        else:
-            text = _tr("查看领奖与归档记录", "Review claim history")
+        summary = pending_summary(snapshot)
+        text = _tr(summary.zh, summary.en)
         self.pending_button.setText(text)
         self.pending_button.setAccessibleName(text)
 

@@ -69,6 +69,8 @@ privacy_mask_option = ConfigOption(
 )
 
 MOUSE_SUPPRESSION_KEY = 'Suppress Physical Mouse During Controlled Gesture (Experimental)'
+LOG_OVERLAY_OPTION_NAME = 'Log Overlay'
+LOG_OVERLAY_ENABLED_KEY = 'Show Read-only Task Log Overlay (F8)'
 mouse_suppression_option = ConfigOption(
     'Mouse Input (Experimental)',
     {MOUSE_SUPPRESSION_KEY: True},
@@ -84,15 +86,32 @@ mouse_suppression_option = ConfigOption(
     },
 )
 
+log_overlay_option = ConfigOption(
+    LOG_OVERLAY_OPTION_NAME,
+    {LOG_OVERLAY_ENABLED_KEY: False},
+    config_type={LOG_OVERLAY_ENABLED_KEY: {}},
+    config_description={
+        LOG_OVERLAY_ENABLED_KEY: (
+            "Off by default. When enabled, a read-only panel shows recent user-facing "
+            "task log messages above the game window. It ignores mouse input and never "
+            "takes focus. Press F8 to toggle it; while it is on, F8 is reserved by "
+            "ok-spa. The panel hides when the game window is covered or unavailable."
+        ),
+    },
+)
+
 __all__ = [
     'AUTO_START_KEY',
     'GAME_PATH_KEY',
     'GAME_WINDOW_RESOLUTION_KEY',
     'GAME_WINDOW_RESOLUTION_OPTIONS',
     'KEEP_GAME_WINDOW_RESOLUTION',
+    'LOG_OVERLAY_ENABLED_KEY',
+    'LOG_OVERLAY_OPTION_NAME',
     'MASK_ENABLED_KEY',
     'MOUSE_SUPPRESSION_KEY',
     'game_launch_option',
+    'log_overlay_option',
     'mouse_suppression_option',
     'privacy_mask_option',
 ]
