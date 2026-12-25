@@ -21,6 +21,7 @@ from ok.device.interaction_methods import (
 
 from src.activity_nav import MultipleMatchesError, NavigationError, load_templates, make_hit
 from src.daily import ModuleResult
+from src.daily_navigation import NavigationResult, PageObservation
 from src.daily_rewards import RewardsError
 from src.daily_rewards_reader import gray
 from src.foreground_click import (ForegroundClickError, click_training_point,
@@ -1154,7 +1155,7 @@ class _FlowSession:
 
 
 class TestTrainingFlowExit(unittest.TestCase):
-    def make_flow(self, pages, *, task=None):
+    def make_flow(self, pages, *, task=None, entry_recovery=None):
         pages = list(pages)
         clock = _FakeClock()
         session = _FlowSession()
@@ -1163,7 +1164,7 @@ class TestTrainingFlowExit(unittest.TestCase):
             clock.sleep(seconds)
 
         flow = TrainingFlow(task or SimpleNamespace(), session, "实战锻炼", lambda: None,
-                            clock=clock, sleep=sleep)
+                            clock=clock, sleep=sleep, entry_recovery=entry_recovery)
         seen = []
 
         def sample(reward=False, in_run=False):
@@ -2186,6 +2187,192 @@ class TestTrainingFlowExit(unittest.TestCase):
         self.assertEqual(session.keys, ["f2"])
         self.assertEqual(session.clicks, [])
 
+    def test_goto_list_recovers_known_leftover_through_shared_navigation_then_opens_training(self):
+        from src.estate import REPORT
+
+        for end_page, expected_keys in (("world", ["f2"]), ("menu", ["esc", "f2"])):
+            with self.subTest(end_page=end_page):
+                prep = Scene("prep", (352, 424), energy=90)
+                target = Scene("list", (1240, 145), energy=90)
+                pages = [Scene()]
+                if end_page == "menu":
+                    pages += [Scene("menu", (560, 480)), Scene("menu", (560, 480)),
+                              Scene("world"), Scene("world")]
+                else:
+                    pages += [Scene("world"), Scene("world")]
+                pages += [prep, prep, prep, target, target]
+                calls = []
+
+                def recover():
+                    calls.append("recover")
+                    return NavigationResult(True, REPORT, end_page, reason="returned_home")
+
+                flow, session, _ = self.make_flow(pages, entry_recovery=recover)
+                selected = flow.goto_list()
+
+                self.assertEqual(selected, target)
+                self.assertEqual(calls, ["recover"])
+                self.assertEqual(session.keys, expected_keys)
+                self.assertEqual(len(session.clicks), 1)
+                self.assertAlmostEqual(session.clicks[0][0], 352 * 1280 / 1920)
+                self.assertAlmostEqual(session.clicks[0][1], 424 * 720 / 1080)
+
+    def test_goto_list_uses_shared_return_home_by_default_for_unknown_entry(self):
+        prep = Scene("prep", (352, 424), energy=90)
+        target = Scene("list", (1240, 145), energy=90)
+        task = SimpleNamespace()
+        flow, session, _ = self.make_flow([
+            Scene(), Scene("world"), Scene("world"),
+            prep, prep, prep, target, target,
+        ], task=task)
+        with patch("src.training_flow.shared_return_home") as shared:
+            shared.return_value = NavigationResult(True, "estate_report", "world",
+                                                    reason="returned_home")
+            selected = flow.goto_list()
+
+        self.assertEqual(selected, target)
+        shared.assert_called_once()
+        options = shared.call_args.kwargs
+        self.assertIs(options["task"], task)
+        self.assertEqual(options["actions"], {
+            "estate_report": "back", "estate": "back", "estate_city": "back",
+        })
+        self.assertEqual(options["classify"].__self__, flow)
+        self.assertEqual(session.keys, ["f2"])
+        self.assertEqual(len(session.clicks), 1)
+
+    def test_default_entry_recovery_backs_out_real_estate_chain_with_shared_navigation(self):
+        # Drive the real shared return_home loop through a task adapter.  Only
+        # OCR/classification and the game transport are faked: the three back
+        # inputs and the fresh observation after each one are produced by the
+        # shared module, then TrainingFlow continues its own entry script.
+        clock = SimpleNamespace(now=0.0)
+        canonical = SimpleNamespace(page="estate_report")
+        shared_keys = []
+        next_page = {"estate_report": "estate", "estate": "estate_city",
+                     "estate_city": "world"}
+
+        class FakeTask:
+            enabled = True
+
+            def next_frame(self):
+                return np.zeros((1080, 1920, 3), dtype=np.uint8)
+
+            def send_key(self, key, **kwargs):
+                shared_keys.append(key)
+                canonical.page = next_page[canonical.page]
+
+            def sleep(self, seconds):
+                clock.now += max(float(seconds), 0.001)
+
+            def exit_is_set(self):
+                return False
+
+            def _is_foreground(self):
+                return True
+
+            def ocr(self, *args, **kwargs):
+                return []
+
+        prep = Scene("prep", (352, 424), energy=90)
+        target = Scene("list", (1240, 145), energy=90)
+        flow, session, _ = self.make_flow([
+            Scene(), Scene("world"), Scene("world"),
+            prep, prep, prep, target, target,
+        ], task=FakeTask())
+        flow._classify_entry_recovery = lambda image: PageObservation(canonical.page)
+
+        with patch("src.daily_navigation.time.monotonic",
+                   side_effect=lambda: clock.now):
+            selected = flow.goto_list()
+
+        self.assertEqual(selected, target)
+        self.assertEqual(canonical.page, "world")
+        self.assertEqual(shared_keys, [keybindings.key_for("back")] * 3)
+        self.assertEqual(session.keys, ["f2"])
+        self.assertEqual(len(session.clicks), 1)
+
+    def test_goto_list_stops_without_training_input_when_shared_recovery_cannot_confirm_home(self):
+        flow, session, _ = self.make_flow([Scene()])
+        calls = []
+
+        def recover():
+            calls.append("recover")
+            return NavigationResult(False, "unknown", "unknown", reason="unrecognized_page")
+
+        flow.entry_recovery = recover
+        with self.assertRaisesRegex(RuntimeError, "共享恢复失败.*unrecognized_page"):
+            flow.goto_list()
+
+        self.assertEqual(calls, ["recover"])
+        self.assertEqual(session.keys, [])
+        self.assertEqual(session.clicks, [])
+        self.assertEqual(session.scrolls, [])
+
+    def test_goto_list_reports_stop_during_shared_recovery_without_further_input(self):
+        flow, session, _ = self.make_flow([Scene()])
+        flow.entry_recovery = lambda: NavigationResult(
+            False, "estate_report", "estate_report", reason="stopped")
+
+        with self.assertRaises(RewardsError) as caught:
+            flow.goto_list()
+
+        self.assertEqual(caught.exception.code, "stopped")
+        self.assertEqual(session.keys, [])
+        self.assertEqual(session.clicks, [])
+        self.assertEqual(session.scrolls, [])
+
+    def test_goto_list_rejects_a_recovery_result_that_is_not_a_resting_page(self):
+        flow, session, _ = self.make_flow([Scene()])
+        flow.entry_recovery = lambda: NavigationResult(
+            True, "estate_report", "training", reason="returned_home")
+
+        with self.assertRaisesRegex(RuntimeError, "未停在世界或主菜单"):
+            flow.goto_list()
+
+        self.assertEqual(session.keys, [])
+        self.assertEqual(session.clicks, [])
+
+    def test_entry_recovery_classifier_maps_estate_chain_and_rejects_training_pages(self):
+        from src.estate import CITY, ESTATE, HOME, MENU, REPORT
+
+        task = SimpleNamespace(ocr=lambda *args, **kwargs: [])
+        flow, _, _ = self.make_flow([Scene("world")], task=task)
+        estate_cases = (
+            (REPORT, "estate_report"), (ESTATE, "estate"), (CITY, "estate_city"),
+            (HOME, "world"), (MENU, "menu"),
+        )
+        for estate_page, expected in estate_cases:
+            with self.subTest(estate_page=estate_page):
+                reader = SimpleNamespace(view=SimpleNamespace(page=estate_page))
+                with patch("src.estate_reader.EstateReader") as reader_cls, \
+                        patch("src.training_flow.classify_frame") as classify:
+                    reader_cls.return_value.read.return_value = reader
+                    observed = flow._classify_entry_recovery(object())
+                self.assertEqual(observed.page, expected)
+                classify.assert_not_called()
+
+        for shared_page, expected in (
+            ("gift_profile", "gift_profile"), ("world", "world"), ("menu", "menu"),
+            ("training", "unknown"), ("roam", "unknown"), ("got", "unknown"),
+            ("estate_report", "unknown"), ("unknown", "unknown"),
+        ):
+            with self.subTest(shared_page=shared_page):
+                with patch("src.estate_reader.EstateReader") as reader_cls, \
+                        patch("src.training_flow.classify_frame",
+                              return_value=PageObservation(shared_page)):
+                    reader_cls.return_value.read.return_value = SimpleNamespace(
+                        view=SimpleNamespace(page=None))
+                    observed = flow._classify_entry_recovery(object())
+                self.assertEqual(observed.page, expected)
+
+    def test_entry_recovery_classifier_does_not_use_shared_fallback_without_ocr(self):
+        flow, _, _ = self.make_flow([Scene("world")], task=SimpleNamespace())
+        with patch("src.training_flow.classify_frame") as classify:
+            observed = flow._classify_entry_recovery(object())
+        self.assertEqual(observed.page, "unknown")
+        classify.assert_not_called()
+
     def test_background_training_click_is_refused_instead_of_sending_raw_win32_input(self):
         from ok.device.interaction_methods.post_message import PostMessageInteraction
 
@@ -2627,18 +2814,22 @@ class TestAutoTrainingIntegration(unittest.TestCase):
                 patch("src.tasks.AutoDailyTask.record_diagnostic", return_value=""):
             self.assertFalse(task.run())
         self.assertEqual(order, ["training", "estate",
-                                 ("rewards", ["roam", "pass", "plan"])])
+                                 ("rewards", ["roam"]),
+                                 ("rewards", ["pass"]),
+                                 ("rewards", ["plan"])])
         estate_mock.assert_called_once()
         report = self.saved_report()
         self.assertEqual(report["status"], "failed")
         self.assertEqual([m["module"] for m in report["modules"]],
-                         ["auto_training", "city_estate", "daily_rewards"])
+                         ["auto_training", "city_estate",
+                          "daily_rewards", "daily_rewards", "daily_rewards"])
         self.assertEqual([m["status"] for m in report["modules"]],
-                         ["failed", "completed", "completed"])
+                         ["failed", "completed", "completed", "completed", "completed"])
         self.assertIn(
             "Step results: Auto Training=failed; City Estate income=completed; "
+            "Partner gifts=skipped; "
             "Roam rewards=completed; Detective Pass rewards=completed; "
-            "Stage Plan rewards=completed.",
+            "Stage Plan rewards=completed;",
             report["message"],
         )
         self.assertNotIn("Skipped remaining daily steps", report["message"])
@@ -2841,6 +3032,35 @@ class TestAutoTrainingTask(unittest.TestCase):
                 if field != "hidden"
             }
             self.assertEqual(standalone_schema, daily_schema)
+
+    def test_standalone_skips_gift_migration_and_drops_legacy_gift_keys(self):
+        from src import gift_rules
+
+        task = AutoTrainingTask(Mock(), None)
+
+        class RecordingConfig(dict):
+            def __init__(self, values):
+                super().__init__(values)
+                self.removed = []
+
+            def pop(self, key, *args):
+                self.removed.append(key)
+                return super().pop(key, *args)
+
+        task.config = RecordingConfig({
+            **task.default_config,
+            gift_rules.GIFT_RULES_VERSION_KEY: 0,
+            "Gift Recipients Per Day": 3,
+            gift_rules.CONFIG_KEY_ENABLED: True,
+            "_runtime_only": True,
+        })
+
+        task.on_create()
+
+        self.assertEqual(set(task.config), set(task.default_config) | {"_runtime_only"})
+        self.assertTrue(task.config["_runtime_only"])
+        self.assertNotIn(gift_rules.CONFIG_KEY_ENABLED, task.config)
+        self.assertNotIn(gift_rules.GIFT_RULES_VERSION_KEY, task.config)
 
     def test_standalone_success_has_its_own_report_and_never_calls_estate(self):
         task = AutoTrainingTask(Mock(), None)

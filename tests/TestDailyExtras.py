@@ -506,9 +506,11 @@ class TestDailyExtrasAggregation(unittest.TestCase):
             task._report(run)
             return True
 
-        rewards = RewardsReport(outcome="completed", returned_home=True, claim_confirmed=True,
-                                sections={"roam": "nothing_ready", "pass": "nothing_ready",
-                                          "plan": "nothing_ready"})
+        rewards = [
+            RewardsReport(outcome="completed", returned_home=True, claim_confirmed=True,
+                          sections={name: "nothing_ready"})
+            for name in ("roam", "pass", "plan")
+        ]
         extras = RewardsReport(outcome="completed", returned_home=True, claim_confirmed=True,
                                sections={"mail": "claimed"})
         with patch.object(AutoDailyTask.__mro__[1], "run", side_effect=lambda: fake_estate()), \
@@ -516,16 +518,18 @@ class TestDailyExtrasAggregation(unittest.TestCase):
                 patch("src.tasks.AutoDailyTask.DailyExtrasRunner") as extras_runner, \
                 patch("src.tasks.AutoDailyTask.record_event"), \
                 patch("src.tasks.AutoDailyTask.record_diagnostic"):
-            rewards_runner.return_value.run.return_value = rewards
+            rewards_runner.return_value.run.side_effect = rewards
             extras_runner.return_value.run.return_value = extras
             self.assertTrue(task.run())
-        self.assertEqual(rewards_runner.call_args.kwargs["sections"], ["roam", "pass", "plan"])
+        self.assertEqual([call.kwargs["sections"] for call in rewards_runner.call_args_list],
+                         [["roam"], ["pass"], ["plan"]])
         self.assertEqual(extras_runner.call_args.kwargs["sections"], ["mail"])
         report = self.saved_report()
         self.assertEqual(report["status"], "completed")
         self.assertEqual([m["module"] for m in report["modules"]],
-                         ["city_estate", "daily_rewards", "daily_extras"])
-        self.assertEqual(report["modules"][2]["outcome"], "mail=claimed")
+                         ["city_estate", "daily_rewards", "daily_rewards",
+                          "daily_rewards", "daily_extras"])
+        self.assertEqual(report["modules"][-1]["outcome"], "mail=claimed")
 
     def test_failed_rewards_do_not_skip_extras(self):
         task = self.make_task()
@@ -561,16 +565,17 @@ class TestDailyExtrasAggregation(unittest.TestCase):
         saved = self.saved_report()
         self.assertEqual(saved["status"], "failed")
         self.assertEqual([m["module"] for m in saved["modules"]],
-                         ["city_estate", "daily_rewards", "daily_extras"])
+                         ["city_estate", "daily_rewards", "daily_rewards",
+                          "daily_rewards", "daily_extras"])
         self.assertEqual([m["status"] for m in saved["modules"]],
-                         ["completed", "failed", "completed"])
-        self.assertEqual(saved["modules"][1]["steps"],
-                         {"roam": "failed", "pass": "failed", "plan": "failed"})
-        self.assertEqual(saved["modules"][2]["steps"], {"activity": "completed"})
+                         ["completed", "failed", "failed", "failed", "completed"])
+        self.assertEqual([m["steps"] for m in saved["modules"][1:4]],
+                         [{"roam": "failed"}, {"pass": "failed"}, {"plan": "failed"}])
+        self.assertEqual(saved["modules"][-1]["steps"], {"activity": "completed"})
         self.assertIn(
-            "Step results: City Estate income=completed; Roam rewards=failed; "
+            "City Estate income=completed; Partner gifts=skipped; Roam rewards=failed; "
             "Detective Pass rewards=failed; Stage Plan rewards=failed; "
-            "Activity page claims=completed.",
+            "Activity page claims=completed;",
             saved["message"],
         )
         self.assertNotIn("Skipped remaining daily steps", saved["message"])

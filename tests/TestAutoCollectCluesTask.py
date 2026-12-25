@@ -9,11 +9,13 @@ from ok.feature.FeatureSet import FeatureSet
 
 from src.tasks.AutoCollectCluesTask import (
     CLUE_CORE_TEMPLATE,
+    CLUE_DECISION_FRAME_TIMEOUT_SECONDS,
     CLUE_INTERFACE_SEARCH_TO_X,
     CLUE_INTERFACE_SEARCH_TO_Y,
     CLUE_INTERFACE_SEARCH_X,
     CLUE_INTERFACE_SEARCH_Y,
     CLUE_INTERFACE_TEMPLATE,
+    CLUE_PRIORITY_TEMPLATES,
     CLUE_SEARCH_TEMPLATES,
     CLUE_TEMPLATES,
     END_OBSERVATION_REARM_SECONDS,
@@ -34,6 +36,14 @@ from src.tasks.AutoCollectCluesTask import (
     AutoCollectCluesTask,
     deduplicate_clue_boxes,
 )
+from src.click_timing import CLICK_AFTER_SLEEP, CLICK_HOLD_SECONDS, CLICK_HOVER_SECONDS
+from src.input_guard import GuardDecision
+
+UI_CLICK_OPTIONS = {
+    "move": False,
+    "down_time": CLICK_HOLD_SECONDS,
+    "after_sleep": CLICK_AFTER_SLEEP,
+}
 
 
 class TestAutoCollectCluesTask(unittest.TestCase):
@@ -74,11 +84,15 @@ class TestAutoCollectCluesTask(unittest.TestCase):
         task = AutoCollectCluesTask(Mock(), None)
         task.config = dict(task.default_config)
         task.executor.frame = Mock(shape=(1080, 1920, 3))
+        task.executor.next_frame = Mock(side_effect=lambda **kwargs: task.executor.frame)
         task.click_box = Mock()
+        task.move = Mock()
+        task.sleep = Mock()
         task.send_key = Mock()
         task.info_set = Mock()
         task.log_info = Mock()
         task._is_foreground = lambda: True
+        task._input_guard_check = Mock(return_value=GuardDecision.allow())
         task._test_interface_box = Mock(confidence=0.97)
         task._test_search_prompt_box = None
         task._test_end_box = None
@@ -119,7 +133,25 @@ class TestAutoCollectCluesTask(unittest.TestCase):
                 to_y=1,
                 limit=0,
             )
-            for name in CLUE_SEARCH_TEMPLATES
+            for name in CLUE_PRIORITY_TEMPLATES
+        ]
+
+    def clue_scan_calls(self, frame, matched_template, threshold=0.8):
+        """核心优先：首次全帧扫描与点击前重定位都在同一个旧模板命中处短路返回。"""
+        ordered = [CLUE_CORE_TEMPLATE, *CLUE_TEMPLATES]
+        first_names = ordered[: ordered.index(matched_template) + 1]
+        return [
+            call(
+                name,
+                threshold=threshold,
+                frame=frame,
+                x=0,
+                y=0,
+                to_x=1,
+                to_y=1,
+                limit=0,
+            )
+            for name in (*first_names, *first_names)
         ]
 
     def find_one_calls(self, task, name):
@@ -298,7 +330,7 @@ class TestAutoCollectCluesTask(unittest.TestCase):
         self.set_candidates(task, {CLUE_TEMPLATES[1]: [clue]})
         with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
             self.assertTrue(task.run())
-        task.click_box.assert_called_once_with(clue, after_sleep=0.1)
+        task.click_box.assert_called_once_with(clue, **UI_CLICK_OPTIONS)
         task.send_key.assert_not_called()
 
     def test_end_observation_takes_priority_over_search_move(self):
@@ -309,7 +341,7 @@ class TestAutoCollectCluesTask(unittest.TestCase):
         task._test_end_box = end_box
         with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
             self.assertTrue(task.run())
-        task.click_box.assert_called_once_with(end_box, after_sleep=0.1)
+        task.click_box.assert_called_once_with(end_box, **UI_CLICK_OPTIONS)
         task.send_key.assert_not_called()
 
     def test_drops_search_move_when_focus_changes_during_match(self):
@@ -330,8 +362,11 @@ class TestAutoCollectCluesTask(unittest.TestCase):
 
         with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
             self.assertTrue(task.run())
-        self.assertEqual(task.find_feature.call_args_list, self.full_frame_calls(task, frame))
-        task.click_box.assert_called_once_with(clue, after_sleep=0.1)
+        self.assertEqual(
+            task.find_feature.call_args_list,
+            self.clue_scan_calls(frame, CLUE_TEMPLATES[1]),
+        )
+        task.click_box.assert_called_once_with(clue, **UI_CLICK_OPTIONS)
         self.assertEqual(task._last_click_at, 100.0)
         self.assertEqual(len(task._recent_clicks), 1)
         self.assertAlmostEqual(task._recent_clicks[0][0], (500 + 105 / 2) / 1920)
@@ -417,7 +452,7 @@ class TestAutoCollectCluesTask(unittest.TestCase):
 
         with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
             self.assertTrue(task.run())
-        task.click_box.assert_called_once_with(first, after_sleep=0.1)
+        task.click_box.assert_called_once_with(first, **UI_CLICK_OPTIONS)
         self.assertEqual(task._last_clue_click_at, 100.0)
 
         # 全局冷却已关闭，但线索之间的间隔未到：第二个线索可见也不能提前点击。
@@ -430,7 +465,7 @@ class TestAutoCollectCluesTask(unittest.TestCase):
             self.assertTrue(task.run())
         self.assertEqual(
             task.click_box.call_args_list,
-            [call(first, after_sleep=0.1), call(second, after_sleep=0.1)],
+            [call(first, **UI_CLICK_OPTIONS), call(second, **UI_CLICK_OPTIONS)],
         )
         self.assertEqual(task._last_clue_click_at, 102.0)
 
@@ -441,7 +476,7 @@ class TestAutoCollectCluesTask(unittest.TestCase):
         task._test_end_box = end_box
         with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=102.1):
             self.assertTrue(task.run())
-        self.assertEqual(task.click_box.call_args_list[-1], call(end_box, after_sleep=0.1))
+        self.assertEqual(task.click_box.call_args_list[-1], call(end_box, **UI_CLICK_OPTIONS))
         self.assertEqual(task._last_clue_click_at, 102.0)
         self.assertEqual(task._last_end_click_at, 102.1)
 
@@ -500,7 +535,7 @@ class TestAutoCollectCluesTask(unittest.TestCase):
         self.set_candidates(task, {CLUE_TEMPLATES[1]: [clue]})
         with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
             self.assertTrue(task.run())
-        task.click_box.assert_called_once_with(clue, after_sleep=0.1)
+        task.click_box.assert_called_once_with(clue, **UI_CLICK_OPTIONS)
 
         # 刚点完的线索还在淡出：仍能看到线索时不搜索结束按钮。
         with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=101.0):
@@ -524,7 +559,7 @@ class TestAutoCollectCluesTask(unittest.TestCase):
         )
         self.assertEqual(
             task.click_box.call_args_list,
-            [call(clue, after_sleep=0.1), call(end_box, after_sleep=0.1)],
+            [call(clue, **UI_CLICK_OPTIONS), call(end_box, **UI_CLICK_OPTIONS)],
         )
         self.assertEqual(task._last_click_at, 101.1)
         self.assertEqual(task._last_end_click_at, 101.1)
@@ -539,7 +574,7 @@ class TestAutoCollectCluesTask(unittest.TestCase):
         task._test_end_box = end_box
         with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
             self.assertTrue(task.run())
-        task.click_box.assert_called_once_with(end_box, after_sleep=0.1)
+        task.click_box.assert_called_once_with(end_box, **UI_CLICK_OPTIONS)
 
     def test_two_button_completion_clicks_end_observation_with_alternate_template(self):
         task = self.make_task()
@@ -559,7 +594,7 @@ class TestAutoCollectCluesTask(unittest.TestCase):
             self.find_one_calls(task, END_OBSERVATION_TWO_BUTTON_TEMPLATE),
             [self.end_observation_calls(frame)[1]],
         )
-        task.click_box.assert_called_once_with(end_box, after_sleep=0.1)
+        task.click_box.assert_called_once_with(end_box, **UI_CLICK_OPTIONS)
         self.assertEqual(task._last_click_at, 100.0)
         self.assertEqual(task._last_end_click_at, 100.0)
         self.assertEqual(task.info_set.call_args.args, ("Last Match", "0.99"))
@@ -609,7 +644,7 @@ class TestAutoCollectCluesTask(unittest.TestCase):
         )
         text_call = self.find_one_calls(task, END_OBSERVATION_TEXT_TEMPLATE)[0]
         self.assertEqual(text_call.kwargs["threshold"], END_OBSERVATION_TEXT_MIN_THRESHOLD)
-        task.click_box.assert_called_once_with(end_box, after_sleep=0.1)
+        task.click_box.assert_called_once_with(end_box, **UI_CLICK_OPTIONS)
 
     def test_single_button_candidate_without_text_falls_through_to_confirmed_two_button_template(self):
         task = self.make_task()
@@ -639,7 +674,7 @@ class TestAutoCollectCluesTask(unittest.TestCase):
                 self.end_observation_text_call(frame, right_button),
             ],
         )
-        task.click_box.assert_called_once_with(right_button, after_sleep=0.1)
+        task.click_box.assert_called_once_with(right_button, **UI_CLICK_OPTIONS)
         self.assertEqual(task._last_end_click_at, 100.0)
 
     def test_end_observation_retries_after_rearm_but_never_rapid_clicks(self):
@@ -672,6 +707,205 @@ class TestAutoCollectCluesTask(unittest.TestCase):
             self.assertTrue(task.run())
         self.assertEqual(task.click_box.call_count, 2)
         self.assertEqual(task._last_end_click_at, retry_time)
+
+    def test_core_template_hit_short_circuits_legacy_templates(self):
+        task = self.make_task()
+        frame = task.executor.frame
+        core = Box(500, 300, 60, 32, 0.99, CLUE_CORE_TEMPLATE)
+        legacy = Box(100, 100, 105, 81, 0.98, CLUE_TEMPLATES[0])
+        self.set_candidates(task, {CLUE_CORE_TEMPLATE: [core], CLUE_TEMPLATES[0]: [legacy]})
+
+        with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
+            self.assertTrue(task.run())
+
+        # 现代外观命中核心靶心后，首轮扫描与点击前重定位都只查核心模板，不再扫三个旧模板。
+        core_call = self.full_frame_calls(task, frame)[0]
+        self.assertEqual(task.find_feature.call_args_list, [core_call, core_call])
+        task.click_box.assert_called_once_with(core, **UI_CLICK_OPTIONS)
+
+    def test_click_uses_relocated_box_from_fresh_frame_captured_after_scan(self):
+        task = self.make_task()
+        scanned_frame = Mock(shape=(1080, 1920, 3))
+        relocated_frame = Mock(shape=(1080, 1920, 3))
+        task.executor.next_frame = Mock(side_effect=[scanned_frame, relocated_frame])
+        scanned_box = Box(500, 300, 60, 32, 0.95, CLUE_CORE_TEMPLATE)
+        moved_box = Box(500, 240, 60, 32, 0.97, CLUE_CORE_TEMPLATE)
+        task.find_feature = Mock(
+            side_effect=lambda name, **kwargs: (
+                [scanned_box]
+                if name == CLUE_CORE_TEMPLATE and kwargs.get("frame") is scanned_frame
+                else [moved_box]
+                if name == CLUE_CORE_TEMPLATE and kwargs.get("frame") is relocated_frame
+                else []
+            )
+        )
+
+        with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
+            self.assertTrue(task.run())
+
+        # 首次决策帧与点击前重定位帧都通过公共 next_frame 新抓；旧扫描框只用于查找最近目标。
+        self.assertEqual(
+            task.executor.next_frame.call_args_list,
+            [
+                call(time_out=CLUE_DECISION_FRAME_TIMEOUT_SECONDS),
+                call(time_out=CLUE_DECISION_FRAME_TIMEOUT_SECONDS),
+            ],
+        )
+        task.click_box.assert_called_once_with(moved_box, **UI_CLICK_OPTIONS)
+        task.move.assert_called_once_with(530, 256)
+        self.assertEqual(task._recent_clicks[0][:2], (530 / 1920, 256 / 1080))
+
+    def test_does_not_click_stale_box_when_target_disappears_in_fresh_frame(self):
+        task = self.make_task()
+        scanned_frame = Mock(shape=(1080, 1920, 3))
+        relocated_frame = Mock(shape=(1080, 1920, 3))
+        task.executor.next_frame = Mock(side_effect=[scanned_frame, relocated_frame])
+        scanned_box = Box(500, 300, 60, 32, 0.95, CLUE_CORE_TEMPLATE)
+        task.find_feature = Mock(
+            side_effect=lambda name, **kwargs: (
+                [scanned_box]
+                if name == CLUE_CORE_TEMPLATE and kwargs.get("frame") is scanned_frame
+                else []
+            )
+        )
+
+        with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
+            self.assertFalse(task.run())
+
+        task.click_box.assert_not_called()
+        task.move.assert_not_called()
+        task.sleep.assert_not_called()
+        self.assertEqual(task._last_click_at, 0.0)
+        self.assertEqual(task._recent_clicks, [])
+
+    def test_does_not_follow_target_that_moved_too_far_in_fresh_frame(self):
+        task = self.make_task()
+        scanned_frame = Mock(shape=(1080, 1920, 3))
+        relocated_frame = Mock(shape=(1080, 1920, 3))
+        task.executor.next_frame = Mock(side_effect=[scanned_frame, relocated_frame])
+        scanned_box = Box(500, 300, 60, 32, 0.95, CLUE_CORE_TEMPLATE)
+        far_box = Box(1000, 300, 60, 32, 0.99, CLUE_CORE_TEMPLATE)
+        task.find_feature = Mock(
+            side_effect=lambda name, **kwargs: (
+                [scanned_box]
+                if name == CLUE_CORE_TEMPLATE and kwargs.get("frame") is scanned_frame
+                else [far_box]
+                if name == CLUE_CORE_TEMPLATE and kwargs.get("frame") is relocated_frame
+                else []
+            )
+        )
+
+        with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
+            self.assertFalse(task.run())
+
+        task.click_box.assert_not_called()
+        task.move.assert_not_called()
+        self.assertEqual(task._last_click_at, 0.0)
+
+    def test_does_not_click_when_no_fresh_frame_before_click(self):
+        task = self.make_task()
+        scanned_frame = Mock(shape=(1080, 1920, 3))
+        task.executor.next_frame = Mock(side_effect=[scanned_frame, None])
+        clue = Box(500, 300, 60, 32, 0.95, CLUE_CORE_TEMPLATE)
+        self.set_candidates(task, {CLUE_CORE_TEMPLATE: [clue]})
+
+        with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
+            self.assertFalse(task.run())
+
+        task.click_box.assert_not_called()
+        task.move.assert_not_called()
+        self.assertEqual(task._last_click_at, 0.0)
+
+    def test_fresh_frame_capture_exception_fails_closed_without_click(self):
+        task = self.make_task()
+        task.executor.next_frame = Mock(side_effect=RuntimeError("capture failed"))
+
+        with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
+            self.assertFalse(task.run())
+
+        task.find_one.assert_not_called()
+        task.click_box.assert_not_called()
+        task.send_key.assert_not_called()
+
+    def test_clue_click_hovers_then_rechecks_guard_before_standard_hold_click(self):
+        task = self.make_task()
+        clue = Box(500, 300, 100, 80, 0.99, CLUE_CORE_TEMPLATE)
+        self.set_candidates(task, {CLUE_CORE_TEMPLATE: [clue]})
+        manager = Mock()
+        manager.attach_mock(task.move, "move")
+        manager.attach_mock(task.sleep, "sleep")
+        manager.attach_mock(task._input_guard_check, "guard")
+        manager.attach_mock(task.click_box, "click_box")
+
+        with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
+            self.assertTrue(task.run())
+
+        self.assertEqual(
+            manager.mock_calls,
+            [
+                call.move(550, 340),
+                call.sleep(CLICK_HOVER_SECONDS),
+                call.guard(),
+                call.click_box(clue, **UI_CLICK_OPTIONS),
+            ],
+        )
+
+    def test_clue_click_is_aborted_when_hover_guard_denies_input(self):
+        task = self.make_task()
+        clue = Box(500, 300, 100, 80, 0.99, CLUE_CORE_TEMPLATE)
+        self.set_candidates(task, {CLUE_CORE_TEMPLATE: [clue]})
+        task._input_guard_check = Mock(return_value=GuardDecision.deny("user_busy", "Left mouse button"))
+
+        with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
+            self.assertFalse(task.run())
+
+        task.move.assert_called_once_with(550, 340)
+        task.sleep.assert_called_once_with(CLICK_HOVER_SECONDS)
+        task._input_guard_check.assert_called_once_with()
+        task.click_box.assert_not_called()
+        self.assertEqual(task._last_click_at, 0.0)
+        self.assertEqual(task._recent_clicks, [])
+
+    def test_end_observation_click_hovers_then_rechecks_guard_before_standard_hold_click(self):
+        task = self.make_task()
+        task._test_interface_box = None
+        end_box = Box(1400, 950, 300, 80, 0.96, END_OBSERVATION_TEMPLATE)
+        task._test_end_box = end_box
+        manager = Mock()
+        manager.attach_mock(task.move, "move")
+        manager.attach_mock(task.sleep, "sleep")
+        manager.attach_mock(task._input_guard_check, "guard")
+        manager.attach_mock(task.click_box, "click_box")
+
+        with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
+            self.assertTrue(task.run())
+
+        self.assertEqual(
+            manager.mock_calls,
+            [
+                call.move(1550, 990),
+                call.sleep(CLICK_HOVER_SECONDS),
+                call.guard(),
+                call.click_box(end_box, **UI_CLICK_OPTIONS),
+            ],
+        )
+
+    def test_end_observation_click_is_aborted_when_hover_guard_denies_input(self):
+        task = self.make_task()
+        task._test_interface_box = None
+        end_box = Box(1400, 950, 300, 80, 0.96, END_OBSERVATION_TEMPLATE)
+        task._test_end_box = end_box
+        task._input_guard_check = Mock(return_value=GuardDecision.deny("stopped", "task stopped"))
+
+        with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
+            self.assertFalse(task.run())
+
+        task.move.assert_called_once_with(1550, 990)
+        task.sleep.assert_called_once_with(CLICK_HOVER_SECONDS)
+        task._input_guard_check.assert_called_once_with()
+        task.click_box.assert_not_called()
+        self.assertEqual(task._last_click_at, 0.0)
+        self.assertIsNone(task._last_end_click_at)
 
     def test_drops_end_observation_when_focus_changes_during_match(self):
         task = self.make_task()
@@ -1217,7 +1451,7 @@ class TestAutoCollectCluesTask(unittest.TestCase):
             (clicked.x, clicked.y, clicked.width, clicked.height),
             self.END_OBSERVATION_GEOMETRY,
         )
-        self.assertEqual(task.click_box.call_args.kwargs, {"after_sleep": 0.1})
+        self.assertEqual(task.click_box.call_args.kwargs, UI_CLICK_OPTIONS)
         self.assertEqual(len(self.find_one_calls(task, END_OBSERVATION_TEXT_TEMPLATE)), 1)
         self.assertEqual(task._last_end_click_at, 100.0)
 

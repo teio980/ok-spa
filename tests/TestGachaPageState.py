@@ -86,6 +86,11 @@ class GachaPageStateTest(unittest.TestCase):
                 page.refresh()
                 pump()
                 assert not page.error_state.isVisible()
+                # The upstream-style overview now starts collapsed; recovery
+                # must still expose a toggle that reveals fresh metrics.
+                assert not page.stats_row.isVisible()
+                page.range_bar.overview_button.click()
+                pump()
                 assert page.stats_row.isVisible()
                 assert page.total_label.text() == "0"
                 assert "读取失败" not in page.limited_caption.text()

@@ -2,6 +2,7 @@ import math
 import time
 
 from ok import Logger
+from src.click_timing import CLICK_AFTER_SLEEP, CLICK_HOLD_SECONDS, CLICK_HOVER_SECONDS
 from src.diagnostic_log import record_diagnostic
 from src.frame_geometry import ASPECT_RATIO, ASPECT_TOLERANCE
 from src.task_diagnostics import describe_box, record_poll
@@ -27,6 +28,9 @@ CLUE_TEMPLATES = ("线索1", "线索2", "线索3")
 # 线索的光芒会随动画变化，但中心白色靶心较稳定；补充它以便识别新的光线外观。
 CLUE_CORE_TEMPLATE = "线索核心"
 CLUE_SEARCH_TEMPLATES = (*CLUE_TEMPLATES, CLUE_CORE_TEMPLATE)
+# 实机画面都会先命中稳定的核心靶心，此时无需再扫描三个旧外观模板；
+# 三个旧模板仅在核心未命中时兜底，兼容旧截图里靶心不明显的外观。
+CLUE_PRIORITY_TEMPLATES = (CLUE_CORE_TEMPLATE, *CLUE_TEMPLATES)
 # 最后一个线索消失后，画面会切换为「线索已集齐」并出现右下角的「结束观察」按钮。
 END_OBSERVATION_TEMPLATE = "结束观察"
 # 「线索已集齐」也可能同时显示「继续观察」和「结束观察」两个按钮，右侧按钮较窄、位置偏右。
@@ -57,6 +61,11 @@ SAME_CLUE_CENTER_DISTANCE = 0.025
 SAME_CLUE_IOU = 0.3
 # 点击后图标可能还会停留一会儿：期间先跳过它去点其它线索；若它一直没消失，超时后允许重试。
 SAME_CLUE_REARM_SECONDS = 5.0
+# 扫描整帧期间图标可能随动画继续漂移；点击前必须在新鲜帧中重新找到同一个图标。
+# 只有新位置离扫描时的位置足够近才视为同一线索，避免把旧坐标或别处的图标当成它点击。
+CLUE_RELOCATE_MAX_DISTANCE = 0.12
+# 点击决策只用刚抓到的帧；WGC 正常十几毫秒返回，超时则不点击并在下轮重试。
+CLUE_DECISION_FRAME_TIMEOUT_SECONDS = 0.8
 
 
 def _is_16x9_frame(frame):
@@ -175,25 +184,140 @@ class AutoCollectCluesTask(ForegroundGuard, GameTriggerTask):
             return None
         return None
 
-    def _find_all_clues(self, frame, threshold):
-        """在整帧内找出全部线索实例，并合并多个模板对同一图标的重复命中。"""
+    def _find_all_clues(self, frame, threshold, *, exclude_recent=False):
+        """在整帧内找出全部线索实例，并合并多个模板对同一图标的重复命中。
+
+        先查核心靶心模板：命中后直接返回，不再扫描另外三个旧外观模板。
+        只有核心完全没有命中时才回退到旧模板，避免丢失旧截图里的外观。
+        exclude_recent 用于点击前重定位：刚点过的残留图标不参与候选，
+        若核心只命中这些残留，也继续用旧模板寻找真正还可点击的线索。
+        """
         frame_height, frame_width = frame.shape[:2]
-        candidates = []
-        for template in CLUE_SEARCH_TEMPLATES:
+        collected = []
+        for template in CLUE_PRIORITY_TEMPLATES:
             # 每个模板都搜完整画面且不限制命中数量：线索可能在任意位置，数量也可能多于三个。
-            candidates.extend(
-                self.find_feature(
-                    template,
-                    threshold=threshold,
-                    frame=frame,
-                    x=0,
-                    y=0,
-                    to_x=1,
-                    to_y=1,
-                    limit=0,
-                )
+            candidates = self.find_feature(
+                template,
+                threshold=threshold,
+                frame=frame,
+                x=0,
+                y=0,
+                to_x=1,
+                to_y=1,
+                limit=0,
             )
-        return deduplicate_clue_boxes(candidates, frame_width, frame_height)
+            if not candidates:
+                continue
+            unique = deduplicate_clue_boxes(candidates, frame_width, frame_height)
+            if exclude_recent:
+                unique = [
+                    box
+                    for box in unique
+                    if not self._was_recently_clicked(box, frame_width, frame_height)
+                ]
+                if unique:
+                    return unique
+                continue
+            collected.extend(unique)
+            # 首个有命中的模板如果仍有可点击外观，就无需扫描后续旧模板。
+            # 若命中的全是刚点过、仍在淡出的图标，则继续找其它外观，避免漏掉同时存在的旧外观线索。
+            if any(
+                not self._was_recently_clicked(box, frame_width, frame_height)
+                for box in collected
+            ):
+                return deduplicate_clue_boxes(collected, frame_width, frame_height)
+        if collected:
+            return deduplicate_clue_boxes(collected, frame_width, frame_height)
+        return []
+
+    def _capture_decision_frame(self):
+        """取一张刚抓到的画面用于本次点击决策，返回 None 表示本轮不操作。"""
+        executor = getattr(self, "executor", None)
+        next_frame = getattr(executor, "next_frame", None)
+        if not callable(next_frame):
+            return getattr(executor, "frame", None)
+        try:
+            return next_frame(time_out=CLUE_DECISION_FRAME_TIMEOUT_SECONDS)
+        except Exception as exc:
+            record_poll(
+                self, "frame_capture_error", interval=0.5,
+                error=f"{type(exc).__name__}: {exc}",
+            )
+            return None
+
+    def _find_nearby_clue(self, candidates, original, frame_width, frame_height):
+        """在新帧候选中选出离原识别框最近且在允许漂移范围内的线索。"""
+        original_x, original_y = _center(original)
+        best = None
+        best_distance = None
+        for candidate in candidates:
+            candidate_x, candidate_y = _center(candidate)
+            distance = math.hypot(
+                (candidate_x - original_x) / frame_width,
+                (candidate_y - original_y) / frame_height,
+            )
+            if distance > CLUE_RELOCATE_MAX_DISTANCE:
+                continue
+            if best is None or distance < best_distance or (
+                distance == best_distance and float(candidate.confidence) > float(best.confidence)
+            ):
+                best = candidate
+                best_distance = distance
+        return best
+
+    def _relocate_before_click(self, original, threshold):
+        """用新鲜帧重新定位即将点击的线索，返回 (frame, box)；未找到时 box 为 None。"""
+        fresh = self._capture_decision_frame()
+        if fresh is None:
+            record_poll(
+                self, "no_fresh_frame_before_click", interval=0.5,
+                box=describe_box(original),
+            )
+            return None, None
+        fresh_height, fresh_width = fresh.shape[:2]
+        candidates = self._find_all_clues(fresh, threshold, exclude_recent=True)
+        relocated = self._find_nearby_clue(candidates, original, fresh_width, fresh_height) if candidates else None
+        if relocated is None:
+            record_poll(
+                self, "clue_lost_before_click", interval=0.5,
+                box=describe_box(original), candidates=len(candidates),
+            )
+            return fresh, None
+        record_diagnostic(
+            self, "clue_relocated",
+            scanned=describe_box(original), clicked=describe_box(relocated),
+            fresh_frame=True,
+        )
+        return fresh, relocated
+
+    def _hover_before_click(self, box, focus_reason):
+        """先把光标移到实时定位框并悬停，再复检前台与用户输入守卫；通过才允许按下。"""
+        if not self._is_foreground():
+            record_poll(self, focus_reason, interval=0.5, box=describe_box(box))
+            return False
+        center_x, center_y = _center(box)
+        self.move(int(round(center_x)), int(round(center_y)))
+        self.sleep(CLICK_HOVER_SECONDS)
+        decision = self._input_guard_check()
+        if not decision.ok:
+            record_poll(
+                self, "input_guard_denied", interval=0.5,
+                code=getattr(decision, "code", "unknown"),
+                detail=getattr(decision, "detail", ""),
+                box=describe_box(box),
+            )
+            return False
+        return True
+
+    def _press_ui_box(self, box):
+        """在已完成悬停与守卫复检后，以标准按压力度和稳定等待点击目标框中心。"""
+        # 光标已由 _hover_before_click 精确定位，这里不再移动，只按住并等待界面响应。
+        return self.click_box(
+            box,
+            move=False,
+            down_time=CLICK_HOLD_SECONDS,
+            after_sleep=CLICK_AFTER_SLEEP,
+        )
 
     def _was_recently_clicked(self, box, frame_width, frame_height):
         center_x, center_y = _center(box)
@@ -220,7 +344,8 @@ class AutoCollectCluesTask(ForegroundGuard, GameTriggerTask):
             record_poll(self, "not_foreground")
             return False
 
-        frame = self.executor.frame
+        # 触发的轮询帧可能在进入 run 前已缓存；整帧匹配较慢，直接用刚抓到的画面开始决策。
+        frame = self._capture_decision_frame()
         if frame is None:
             record_poll(self, "no_frame")
             return False
@@ -259,14 +384,16 @@ class AutoCollectCluesTask(ForegroundGuard, GameTriggerTask):
             self._recent_clicks.clear()
         else:
             frame_height, frame_width = frame.shape[:2]
+            # 先清理超过重新允许点击时限的旧记录，再据此决定核心命中后是否需要旧模板兜底。
+            recent_now = time.monotonic()
+            self._recent_clicks = [
+                clicked
+                for clicked in self._recent_clicks
+                if recent_now - clicked[2] < SAME_CLUE_REARM_SECONDS
+            ]
             boxes = self._find_all_clues(frame, threshold)
             if boxes:
                 now = time.monotonic()
-                self._recent_clicks = [
-                    clicked
-                    for clicked in self._recent_clicks
-                    if now - clicked[2] < SAME_CLUE_REARM_SECONDS
-                ]
                 # 即使上一次点击的图标还在淡出，也先跳过它，点击其它尚未处理的线索。
                 available = [
                     box
@@ -309,8 +436,15 @@ class AutoCollectCluesTask(ForegroundGuard, GameTriggerTask):
                         box=describe_box(box), visible=len(boxes),
                     )
                     return False  # 不计入冷却，也不记录本次点击。
-                # 模板就是线索标记本身，直接点击匹配框中心。
-                self.click_box(box, after_sleep=0.1)
+                # 扫描期间图标会随动画漂移：旧框只用来定位目标，真正点击前必须用新鲜帧重定位。
+                fresh_frame, box = self._relocate_before_click(box, threshold)
+                if box is None:
+                    return False  # 目标已消失或无新鲜画面，不点击旧坐标，也不计入冷却。
+                if fresh_frame is not None:
+                    frame_height, frame_width = fresh_frame.shape[:2]
+                if not self._hover_before_click(box, "focus_lost_before_clue_click"):
+                    return False
+                self._press_ui_box(box)
                 clicked_at = time.monotonic()
                 self._last_click_at = clicked_at
                 self._last_clue_click_at = clicked_at
@@ -322,7 +456,9 @@ class AutoCollectCluesTask(ForegroundGuard, GameTriggerTask):
                     self, "clue_clicked",
                     box=describe_box(box),
                     visible=len(boxes),
-                    after_sleep=0.1,
+                    after_sleep=CLICK_AFTER_SLEEP,
+                    hover_seconds=CLICK_HOVER_SECONDS,
+                    hold_seconds=CLICK_HOLD_SECONDS,
                 )
                 self.info_set("Last Match", f"{box.confidence:.2f}")
                 self.log_info(
@@ -421,14 +557,18 @@ class AutoCollectCluesTask(ForegroundGuard, GameTriggerTask):
                 self, "focus_lost_after_end_match", box=describe_box(end_box),
             )
             return False
-        self.click_box(end_box, after_sleep=0.1)
+        if not self._hover_before_click(end_box, "focus_lost_before_end_click"):
+            return False
+        self._press_ui_box(end_box)
         clicked_at = time.monotonic()
         self._last_click_at = clicked_at
         self._last_end_click_at = clicked_at
         self._recent_clicks.clear()
         record_diagnostic(
             self, "end_observation_clicked",
-            box=describe_box(end_box), after_sleep=0.1,
+            box=describe_box(end_box), after_sleep=CLICK_AFTER_SLEEP,
+            hover_seconds=CLICK_HOVER_SECONDS,
+            hold_seconds=CLICK_HOLD_SECONDS,
         )
         self.info_set("Last Match", f"{end_box.confidence:.2f}")
         self.log_info(

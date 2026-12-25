@@ -71,7 +71,7 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
         self.icon = task_icon("story")
         self.name = "Auto Advance Story"
         self.description = (
-            "Automatically advances story dialogue by clicking the advance prompt or sending Space. "
+            "Automatically advances story dialogue by sending the advance key (Space by default). "
             "Turn on 'Skip Story' to use story Skip buttons and confirmations instead. "
             "Only acts while the game window is foreground."
         )
@@ -493,10 +493,16 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
             after_sleep=0.1,
         )
         self.info_set("Last Match", f"{target.confidence:.2f}")
-        message = (
-            f"Story dialogue subtitle detected (confidence {target.confidence:.2f}); "
-            f"sent {key} to advance the dialogue."
-        )
+        if target.kind == "next":
+            message = (
+                f"Story dialogue advance prompt detected (confidence {target.confidence:.2f}); "
+                f"sent {key} to advance the dialogue."
+            )
+        else:
+            message = (
+                f"Story dialogue subtitle detected (confidence {target.confidence:.2f}); "
+                f"sent {key} to advance the dialogue."
+            )
         logger.info(message)
         self.log_info(message)
         self._forget_story_options()
@@ -543,7 +549,9 @@ class AutoSkipStoryTask(ForegroundGuard, GameTriggerTask):
         # target 使用标准化剧情画布坐标，点击必须按原始帧尺寸换算回截图坐标。
         box = self._box_from_target(target, frame_shape)
         stage = target.stage or target.kind
-        if target.kind == "space":
+        # 推进提示和字幕都走可配置的推进键（默认空格），不移动鼠标；
+        # 只有开启“跳过剧情”后的跳过/确认按钮才保留鼠标点击。
+        if target.kind in ("next", "space"):
             return self._send_advance_space(target, stage=stage)
         return self._click_box(
             box,

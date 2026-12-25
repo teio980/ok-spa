@@ -923,24 +923,33 @@ class TestAutoDailyRewardsIntegration(unittest.TestCase):
     def test_rewards_completed_aggregates_to_success(self):
         task = self.make_task()
         task.config["Read Only (No Claim)"] = False
-        fake = RewardsReport(outcome="completed", returned_home=True, claim_confirmed=True,
-                             sections={"roam": "claimed", "pass": "nothing_ready", "plan": "nothing_ready"},
-                             notes=["侦探行令 · one-click collect · 行录"])
+        reports = [
+            RewardsReport(outcome="completed", returned_home=True, claim_confirmed=True,
+                          sections={"roam": "claimed"},
+                          notes=["侦探行令 · one-click collect · 行录"]),
+            RewardsReport(outcome="completed", returned_home=True, claim_confirmed=True,
+                          sections={"pass": "nothing_ready"}),
+            RewardsReport(outcome="completed", returned_home=True, claim_confirmed=True,
+                          sections={"plan": "nothing_ready"}),
+        ]
         with patch.object(AutoDailyTask.__mro__[1], "run",
                           side_effect=lambda: self.fake_estate(task)), \
                 patch("src.tasks.AutoDailyTask.DailyRewardsRunner") as runner, \
                 patch("src.tasks.AutoDailyTask.record_event") as event, \
                 patch("src.tasks.AutoDailyTask.record_diagnostic"):
-            runner.return_value.run.return_value = fake
+            runner.return_value.run.side_effect = reports
             self.assertTrue(task.run())
         report = self.saved_report()
         self.assertEqual(report["status"], "completed")
-        self.assertEqual([m["module"] for m in report["modules"]], ["city_estate", "daily_rewards"])
+        # Each reward page is its own queue row with its own result and report.
+        self.assertEqual([m["module"] for m in report["modules"]],
+                         ["city_estate", "daily_rewards", "daily_rewards", "daily_rewards"])
+        self.assertEqual([call.kwargs["sections"] for call in runner.call_args_list],
+                         [["roam"], ["pass"], ["plan"]])
         rewards = report["modules"][1]
         self.assertEqual(rewards["status"], "completed")
         self.assertTrue(rewards["claim_confirmed"])
-        self.assertEqual(rewards["outcome"], "roam=claimed; pass=nothing_ready; plan=nothing_ready")
-        self.assertIn("Daily rewards: completed.", report["message"])
+        self.assertEqual(rewards["outcome"], "roam=claimed")
         self.assertIn("Daily rewards: completed.", report["message"])
         event.assert_called_once_with("AutoDailyTask", "daily_completed")
 
@@ -985,18 +994,24 @@ class TestAutoDailyRewardsIntegration(unittest.TestCase):
     def test_failed_module_without_runner_capture_saves_annotated_screenshot(self):
         task = self.make_task()
         task.config["Read Only (No Claim)"] = False
-        fake = RewardsReport(
-            outcome="failed", returned_home=True, claim_confirmed=False,
-            sections={"roam": "failed", "pass": "nothing_ready", "plan": "nothing_ready"},
-            reason="roam: Roam reward was not confirmed.",
-            reasons={"roam": "Roam reward was not confirmed."},
-        )
+        reports = [
+            RewardsReport(
+                outcome="failed", returned_home=True, claim_confirmed=False,
+                sections={"roam": "failed"},
+                reason="Roam reward was not confirmed.",
+                reasons={"roam": "Roam reward was not confirmed."},
+            ),
+            RewardsReport(outcome="completed", returned_home=True, claim_confirmed=True,
+                          sections={"pass": "nothing_ready"}),
+            RewardsReport(outcome="completed", returned_home=True, claim_confirmed=True,
+                          sections={"plan": "nothing_ready"}),
+        ]
         with patch.object(AutoDailyTask.__mro__[1], "run",
                           side_effect=lambda: self.fake_estate(task)), \
                 patch("src.tasks.AutoDailyTask.DailyRewardsRunner") as runner, \
                 patch("src.tasks.AutoDailyTask.record_event"), \
                 patch("src.tasks.AutoDailyTask.record_diagnostic"):
-            runner.return_value.run.return_value = fake
+            runner.return_value.run.side_effect = reports
             self.assertFalse(task.run())
         task.capture_failure.assert_called_once()
         args, kwargs = task.capture_failure.call_args
@@ -1011,45 +1026,56 @@ class TestAutoDailyRewardsIntegration(unittest.TestCase):
         task = self.make_task()
         task.config["Read Only (No Claim)"] = False
         task.config["Claim Pass Rewards"] = False
-        fake = RewardsReport(outcome="completed", returned_home=True, claim_confirmed=False,
-                             sections={"roam": "nothing_ready", "pass": "disabled",
-                                       "plan": "nothing_ready"})
+        reports = [
+            RewardsReport(outcome="completed", returned_home=True, claim_confirmed=False,
+                          sections={"roam": "nothing_ready"}),
+            RewardsReport(outcome="completed", returned_home=True, claim_confirmed=False,
+                          sections={"plan": "nothing_ready"}),
+        ]
         with patch.object(AutoDailyTask.__mro__[1], "run",
                           side_effect=lambda: self.fake_estate(task)), \
                 patch("src.tasks.AutoDailyTask.DailyRewardsRunner") as runner, \
                 patch("src.tasks.AutoDailyTask.record_event"), \
                 patch("src.tasks.AutoDailyTask.record_diagnostic"):
-            runner.return_value.run.return_value = fake
+            runner.return_value.run.side_effect = reports
             self.assertTrue(task.run())
-        self.assertEqual(runner.call_args.kwargs["sections"], ["roam", "plan"])
+        self.assertEqual([call.kwargs["sections"] for call in runner.call_args_list],
+                         [["roam"], ["plan"]])
         report = self.saved_report()
-        self.assertEqual(report["modules"][1]["outcome"],
-                         "roam=nothing_ready; pass=disabled; plan=nothing_ready")
+        self.assertEqual([m["outcome"] for m in report["modules"][1:]],
+                         ["roam=nothing_ready", "plan=nothing_ready"])
+        self.assertEqual(report["queue"][2]["status"], "skipped")
 
     def test_estate_not_home_is_reported_and_rewards_still_run(self):
         task = self.make_task()
         task.config["Read Only (No Claim)"] = False
-        fake = RewardsReport(outcome="completed", returned_home=True, claim_confirmed=True,
-                             sections={"roam": "claimed", "pass": "nothing_ready",
-                                       "plan": "nothing_ready"})
+        reports = [
+            RewardsReport(outcome="completed", returned_home=True, claim_confirmed=True,
+                          sections={"roam": "claimed"}),
+            RewardsReport(outcome="completed", returned_home=True, claim_confirmed=True,
+                          sections={"pass": "nothing_ready"}),
+            RewardsReport(outcome="completed", returned_home=True, claim_confirmed=True,
+                          sections={"plan": "nothing_ready"}),
+        ]
         with patch.object(AutoDailyTask.__mro__[1], "run",
                           side_effect=lambda: self.fake_estate(task, home=False)), \
                 patch("src.tasks.AutoDailyTask.DailyRewardsRunner") as runner, \
                 patch("src.tasks.AutoDailyTask.record_event"), \
                 patch("src.tasks.AutoDailyTask.record_diagnostic"):
-            runner.return_value.run.return_value = fake
+            runner.return_value.run.side_effect = reports
             self.assertFalse(task.run())
-        runner.assert_called_once()
-        self.assertEqual(runner.call_args.kwargs["sections"], ["roam", "pass", "plan"])
+        self.assertEqual([call.kwargs["sections"] for call in runner.call_args_list],
+                         [["roam"], ["pass"], ["plan"]])
         report = self.saved_report()
         self.assertEqual([m["module"] for m in report["modules"]],
-                         ["city_estate", "daily_rewards"])
+                         ["city_estate", "daily_rewards", "daily_rewards", "daily_rewards"])
         self.assertEqual(report["modules"][0]["status"], "partial")
-        self.assertEqual(report["modules"][1]["status"], "completed")
+        self.assertEqual([m["status"] for m in report["modules"][1:]],
+                         ["completed", "completed", "completed"])
         self.assertEqual(report["status"], "partial")
         self.assertIn(
-            "Step results: City Estate income=partial; Roam rewards=completed; "
-            "Detective Pass rewards=completed; Stage Plan rewards=completed.",
+            "City Estate income=partial; Partner gifts=skipped; Roam rewards=completed; "
+            "Detective Pass rewards=completed; Stage Plan rewards=completed;",
             report["message"],
         )
         self.assertNotIn("Skipped remaining daily steps", report["message"])
@@ -1063,16 +1089,24 @@ class TestAutoDailyRewardsIntegration(unittest.TestCase):
         task.info_set = Mock(side_effect=lambda key, value: task.info.__setitem__(key, value))
         failed = RewardsReport(
             outcome="failed", returned_home=True, claim_confirmed=False,
-            sections={"roam": "failed", "pass": "nothing_ready", "plan": "nothing_ready"},
-            reason="roam: Roam reward was not confirmed.; pass: nothing; plan: nothing",
+            sections={"roam": "failed"},
+            reason="Roam reward was not confirmed.",
             reasons={"roam": "Roam reward was not confirmed."},
+        )
+        completed = RewardsReport(
+            outcome="completed", returned_home=True, claim_confirmed=False,
+            sections={"pass": "nothing_ready"},
+        )
+        completed_plan = RewardsReport(
+            outcome="completed", returned_home=True, claim_confirmed=False,
+            sections={"plan": "nothing_ready"},
         )
         with patch.object(AutoDailyTask.__mro__[1], "run",
                           side_effect=lambda: self.fake_estate(task)), \
                 patch("src.tasks.AutoDailyTask.DailyRewardsRunner") as runner, \
                 patch("src.tasks.AutoDailyTask.record_event"), \
                 patch("src.tasks.AutoDailyTask.record_diagnostic"):
-            runner.return_value.run.return_value = failed
+            runner.return_value.run.side_effect = [failed, completed, completed_plan]
             self.assertFalse(task.run())
             self.assertEqual(task.info[step_state_key("roam")], "failed")
             self.assertEqual(task.info[step_reason_key("roam")],
@@ -1085,11 +1119,11 @@ class TestAutoDailyRewardsIntegration(unittest.TestCase):
                              {"roam": "Roam reward was not confirmed."})
 
             # The next run must not inherit the previous run's error tooltip.
-            runner.return_value.run.return_value = RewardsReport(
-                outcome="completed", returned_home=True, claim_confirmed=False,
-                sections={"roam": "nothing_ready", "pass": "nothing_ready",
-                          "plan": "nothing_ready"},
-            )
+            runner.return_value.run.side_effect = [
+                RewardsReport(outcome="completed", returned_home=True, claim_confirmed=False,
+                              sections={name: "nothing_ready"})
+                for name in ("roam", "pass", "plan")
+            ]
             self.assertTrue(task.run())
             for name in ("roam", "pass", "plan"):
                 self.assertEqual(task.info[step_state_key(name)], "completed")

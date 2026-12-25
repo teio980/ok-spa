@@ -28,6 +28,10 @@ class GiftRunner(DailyRewardsRunner):
     SEEK_DELAY = .15
     SEEK_LOCKED_LIMIT = 12
     SHOP_TIMEOUT = 15
+    CLEANUP_TIMEOUT = 6
+    _LEAVE_KINDS = ("world", "menu", "profile", "visitor", "bag", "selected", "gift_dialog",
+                    "exchange", "listing", "shop", "offer", "locked", "office", "interact", "talk")
+    _BACKABLE_PAGES = {"menu", "profile", "offer", "exchange", "shop", "listing", "locked"}
 
     def __init__(self, session, reader=None, ledger=None, **kwargs):
         super().__init__(session, reader=reader or GiftReader(getattr(session, "task", None)), **kwargs)
@@ -40,10 +44,23 @@ class GiftRunner(DailyRewardsRunner):
         self.short = False
         self.value = None
         self._read_only = True
+        self._tracking = False
+        self._last_page = None
+        self._dirty = False
 
     # ------------------------------------------------------------------
     # Navigation primitives
     # ------------------------------------------------------------------
+    def _click(self, x, y):
+        if self._tracking:
+            self._dirty = True
+        super()._click(x, y)
+
+    def _press(self, key):
+        if self._tracking:
+            self._dirty = True
+        super()._press(key)
+
     def _see(self, *kinds, timeout=10, predicate=None):
         def read(image):
             if "world" in kinds and self._is_world(image):
@@ -53,7 +70,11 @@ class GiftRunner(DailyRewardsRunner):
                 return page
             return None
 
-        return self._stable(read, f"未能核实页面或结果（{' / '.join(kinds)}），已停止。", timeout)
+        page = self._stable(read, f"未能核实页面或结果（{' / '.join(kinds)}），已停止。", timeout)
+        if self._tracking:
+            self._last_page = page
+            self._dirty = False
+        return page
 
     def _back(self):
         self._press(keybindings.key_for("back"))
@@ -63,24 +84,56 @@ class GiftRunner(DailyRewardsRunner):
         self._back()
         self._see("menu")
 
-    def _leave(self, page):
-        # Never send an escape on an unknown page or a pending transaction.
+    def _leave(self, page, timeout=None):
+        # Only navigation controls leave a known page. Never send a gift or
+        # claim click here, including when a ledger record stays pending.
+        wait = 10 if timeout is None else timeout
         for _ in range(8):
             if page.kind == "world":
                 return
             if page.kind == "visitor":
                 self._click(*page.button)
-            elif page.kind == "bag":
+            elif page.kind in {"bag", "selected", "gift_dialog"}:
                 if self.reader.read(self._capture()) != page:
                     raise RewardsError("关闭前赠礼页面已变化。")
-                self._click(1231, 41)
-            elif page.kind in {"menu", "profile", "offer", "exchange", "shop", "listing", "locked"}:
+                if page.kind == "gift_dialog":
+                    self._click(*page.button)
+                else:
+                    self._click(1231, 41)
+            elif page.kind in self._BACKABLE_PAGES:
                 self._back()
             else:
                 break
-            page = self._see("world", "visitor", "menu", "profile", "exchange", "shop", "listing", "offer", "locked",
+            page = self._see(*self._LEAVE_KINDS, timeout=wait,
                              predicate=lambda new: new.kind != page.kind or new.name != page.name)
         raise RewardsError("无法确认已返回主界面。")
+
+    def _observe_current(self):
+        def read(image):
+            if self._is_world(image):
+                return Page("world")
+            return self.reader.read(image)
+
+        return self._stable(read, "清场时未能确认当前页面。", self.CLEANUP_TIMEOUT)
+
+    def _recover_home(self):
+        """Confirm home afresh, or leave a known page with navigation only."""
+        try:
+            page = self._observe_current()
+        except RewardsError as exc:
+            safe_before = self._last_page is not None and (
+                self._last_page.kind in self._BACKABLE_PAGES or self._last_page.kind == "world")
+            if exc.code != "unconfirmed" or not self._dirty or not safe_before:
+                raise
+            # Our own input was sent after a page where back is known to be
+            # navigation-only, but the result is unreadable. Send exactly one
+            # back key as the conservative fallback; never guess a click, and
+            # still require a fresh observation before claiming home.
+            self._back()
+            page = self._observe_current()
+        if page.kind in {"world", "menu"}:
+            return
+        self._leave(page, timeout=self.CLEANUP_TIMEOUT)
 
     def _record_locked(self):
         try:
@@ -570,6 +623,9 @@ class GiftRunner(DailyRewardsRunner):
     def run(self, config):
         value = gift_rules.normalize_config(config)
         status, reason = "completed", ""
+        self._tracking = False
+        self._last_page = None
+        self._dirty = False
         try:
             if value is None:
                 raise RewardsError("同谋赠礼配置无效。")
@@ -583,6 +639,7 @@ class GiftRunner(DailyRewardsRunner):
                     self.pending = ", ".join(r["id"] for r in waiting)
                     raise RewardsError("待核账本存在未决记录或不可读。")
                 self._read_only = False
+                self._tracking = True
                 roster = self._roster()
                 recipients = self._survey(roster, value)
                 sent_today = (gift_rules.DAILY_SHARED_LIMIT - self.shared_left
@@ -606,10 +663,20 @@ class GiftRunner(DailyRewardsRunner):
             reason = str(exc) if isinstance(exc, RewardsError) else f"同谋赠礼异常（{type(exc).__name__}）。"
             if self.pending:
                 reason += f" 待核记录 {self.pending}，请手动核对。"
+        home = False
+        if self._tracking:
+            try:
+                self._recover_home()
+                home = True
+            except Exception as exc:
+                detail = str(exc) if isinstance(exc, RewardsError) else f"同谋赠礼清场异常（{type(exc).__name__}）。"
+                self._note(f"清场未确认返回主菜单或大世界：{detail}")
+            finally:
+                self._tracking = False
         summary = f"同谋赠礼 · 已核实 {self.sent} 份，已花费 {self.spent} 古董币。"
         return ModuleResult(
             module="partner_gifts", status=status, success=status == "completed",
-            outcome=status, returned_home=status == "completed",
+            outcome=status, returned_home=home,
             notes=list(self.report.notes),
             report="\n".join(filter(None, [summary, *self.report.notes, reason])),
             reasons={"gifts": reason} if reason else {})

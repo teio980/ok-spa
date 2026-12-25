@@ -153,7 +153,7 @@ class TestTaskSettingsPanel(unittest.TestCase):
                     return True
 
                 def get_default(self, key):
-                    return self.defaults[key]
+                    return self.defaults.get(key)
 
                 def reset_to_default(self):
                     self.clear()
@@ -363,6 +363,12 @@ class TestTaskSettingsPanel(unittest.TestCase):
                 'Training Queue': [],
             }
             training = make_task('AutoTrainingTask', train_defaults)
+            # Builds before this fix let the inherited daily gift migration
+            # write these non-schema keys into the standalone training config.
+            # The generic ConfigForm raised on their missing defaults before
+            # the compact panel could replace it, hiding all training settings.
+            training.config['Gift Recipients Per Day'] = 3
+            training.config['Partner Gift Rules Version'] = 1
             detail.show_task(training, False)
             settings = detail.task_settings
             assert type(settings) is TrainingTaskSettings

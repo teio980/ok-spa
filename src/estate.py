@@ -20,6 +20,10 @@ ONE_KEY = "一键协助"
 
 ASSIST_CLICK_ATTEMPTS = 3
 ASSIST_RETRY_DELAY = 1.5
+# A report title can become readable a frame or two before the button OCR
+# settles during the opening animation.  Missing/ambiguous button readings are
+# retried for this long, without sending any click, before the report is left.
+ASSIST_TARGET_WAIT = 5.0
 
 EMPTY = (None, None)
 
@@ -141,7 +145,8 @@ class EstateRun:
     def __init__(self, now, *, navigate_timeout=30.0, step_timeout=10.0,
                  loading_timeout=60.0, read_only=False, accept_one_extra=False,
                  recover_after=3.0, assist_click_attempts=ASSIST_CLICK_ATTEMPTS,
-                 assist_retry_delay=ASSIST_RETRY_DELAY):
+                 assist_retry_delay=ASSIST_RETRY_DELAY,
+                 assist_target_wait=ASSIST_TARGET_WAIT):
         self.session = EstateSession()
         self.navigate_timeout = float(navigate_timeout)
         self.step_timeout = float(step_timeout)
@@ -149,6 +154,7 @@ class EstateRun:
         self.recover_after = float(recover_after)
         self.assist_click_attempts = max(1, int(assist_click_attempts))
         self.assist_retry_delay = max(0.0, float(assist_retry_delay))
+        self.assist_target_wait = max(0.0, float(assist_target_wait))
         self.read_only = read_only
         self.accept_one_extra = accept_one_extra
         self.expected = HOME
@@ -164,6 +170,7 @@ class EstateRun:
         self.assist_done = False
         self.assist_attempts = 0
         self.assist_retry_at = 0.0
+        self._assist_target_missing_since = None
         self.before = None
         self.after = None
         self.confirmed = False
@@ -221,19 +228,40 @@ class EstateRun:
         self.deadline = float(now) + self.step_timeout
         self.assist_attempts = 1
         self.assist_retry_at = float(now) + self.assist_retry_delay
+        self._assist_target_missing_since = None
         return self._send(EstateAction("click", ASSIST, point, ESTATE))
 
     def _one_key_assist(self, reading, now):
         point = reading.buttons.get(ONE_KEY)
         if point is None:
-            return self._finish("no_button", "'一键协助' was not a unique target on the assist "
-                                 "report; no click was sent.")
+            if self._assist_target_missing_since is None:
+                self._assist_target_missing_since = float(now)
+                self.deadline = max(self.deadline, float(now) + self.assist_target_wait)
+                self.notes.append(
+                    "The assist report was recognized, but '一键协助' was not a unique target; "
+                    f"waiting up to {self.assist_target_wait:g}s for a stable reread. "
+                    "No click was sent.")
+            if float(now) - self._assist_target_missing_since >= self.assist_target_wait:
+                return self._target_unreadable()
+            return None
+        if self._assist_target_missing_since is not None:
+            waited = max(0.0, float(now) - self._assist_target_missing_since)
+            self.notes.append(
+                f"'{ONE_KEY}' became uniquely readable after {waited:.2f}s of rereading; "
+                "sending the assist click once.")
+            self._assist_target_missing_since = None
         self.assist_pending = ONE_KEY
         self.expected = ESTATE
         self.deadline = float(now) + self.step_timeout
         self.assist_attempts = 1
         self.assist_retry_at = float(now) + self.assist_retry_delay
         return self._send(EstateAction("click", ONE_KEY, point, REPORT))
+
+    def _target_unreadable(self):
+        return self._finish(
+            "no_button",
+            f"'{ONE_KEY}' was still not a unique target after {self.assist_target_wait:g}s "
+            "of stable rereading on the assist report; no click was sent.")
 
     def _retry_assist_click(self, reading, stable, now):
         """Retry a lost assist click only while its unchanged source page proves it."""
@@ -339,6 +367,8 @@ class EstateRun:
                 return self._finish("unconfirmed",
                                     "Receipt not confirmed before the timeout. Stopped; no retry was made.")
             if self.assist_pending == ASSIST:
+                if self._assist_target_missing_since is not None:
+                    return self._target_unreadable()
                 return self._finish("timeout", "Timed out before confirming the assist report page; stopped.")
             if self.assist_pending == ONE_KEY:
                 return self._finish("timeout", "Timed out before confirming the estate page after "
@@ -419,6 +449,8 @@ class EstateRun:
             return self._finish("unconfirmed",
                                 "Receipt not confirmed before the timeout. Stopped; no retry was made.")
         if self.assist_pending == ASSIST:
+            if self._assist_target_missing_since is not None:
+                return self._target_unreadable()
             return self._finish("timeout", "Timed out before the assist report became readable; stopped.")
         if self.assist_pending == ONE_KEY:
             return self._finish("timeout", "Timed out before the estate page returned after the "

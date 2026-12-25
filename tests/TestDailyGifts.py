@@ -13,6 +13,7 @@ import numpy as np
 from src import gift_rules
 from src.daily_gift_reader import Counts, GiftReader, Page, Tile, Words, tiles
 from src.daily_gifts import GIFT_GROUP, GiftRunner
+from src.daily_rewards import RewardsError
 from src.pending_charges import PendingChargeLedger
 
 A = "大耳兔牛奶糖"
@@ -182,7 +183,7 @@ class FakeGiftWorld:
             if x == 970 and y in (450, 475):
                 self.place = "world"
         elif p in ("bag", "selected"):
-            if p == "bag" and x == 1231 and y == 41:
+            if p in ("bag", "selected") and x == 1231 and y == 41:
                 self.place = "visitor"
             elif p == "bag" or abs(y - 594) <= 6:
                 who = self.people[self.current]
@@ -268,6 +269,59 @@ class TestGiftReaderFields(TestCase):
         self.assertEqual(GiftReader._shop(listing, (A,)), Page("listing", tiles=((A, (1100, 650)),)))
 
 
+class ProfileOcrReader(GiftReader):
+    """A scripted OCR result for profile page logic; no engine is involved."""
+
+    def __init__(self, tokens, *, fallback=(), level=1):
+        self.tokens = tuple(tokens)
+        self.fallback = tuple(fallback)
+        self.level = level
+        self.wanted = ()
+
+    def words(self, image, x, y, right, bottom, threshold=.83, scale=1.0):
+        if (x, y, right, bottom) == (0, 0, 1280, 720):
+            return list(self.tokens if threshold >= self.PROFILE_STRICT_THRESHOLD else self.fallback)
+        if x == 410 and y == 194 and right == 501 and bottom == 278:
+            return [] if self.level is None else [(str(self.level), 51, 40)]
+        return []
+
+
+def profile_tokens(*, main="咯噔队长", header="咯瞪队长", level_label="默契等级", gift="赠礼"):
+    tokens = []
+    if main:
+        tokens.append((main, 270, 216))
+    if header:
+        tokens.append((header, 125, 52))
+    if level_label:
+        tokens.append((level_label, 454, 182))
+    if gift:
+        tokens.append((gift, 562, 162))
+    return tokens
+
+
+class TestGiftProfileRecognition(TestCase):
+    def test_small_header_shape_confusion_does_not_veto_confirmed_main_name(self):
+        reader = ProfileOcrReader(profile_tokens(main="咯噔队长", header="咯瞪队长"))
+        self.assertEqual(reader.read(None), Page("profile", "咯噔队长", 1))
+
+    def test_header_plainly_naming_another_partner_still_rejects_profile(self):
+        reader = ProfileOcrReader(profile_tokens(main="咯噔队长", header="阿芙"))
+        self.assertIsNone(reader.read(None))
+
+    def test_missing_main_name_is_not_replaced_by_the_corner_header(self):
+        reader = ProfileOcrReader(profile_tokens(main=None, header="咯噔队长"))
+        self.assertIsNone(reader.read(None))
+
+    def test_missing_level_or_level_label_rejects_profile(self):
+        self.assertIsNone(ProfileOcrReader(profile_tokens(), level=None).read(None))
+        self.assertIsNone(ProfileOcrReader(profile_tokens(level_label=None)).read(None))
+
+    def test_gift_context_is_still_required_below_max_level(self):
+        self.assertIsNone(ProfileOcrReader(profile_tokens(gift=None), level=1).read(None))
+        self.assertEqual(ProfileOcrReader(profile_tokens(gift=None, header="咯噔队长"), level=10).read(None),
+                         Page("profile", "咯噔队长", 10))
+
+
 class TestGiftFlow(TestCase):
     def test_owned_liked_gifts_are_sent_by_rule_and_receipt_is_checked(self):
         world = FakeGiftWorld([person(A_FU, [tile(73, A, liked=True, owned=2), tile(137, B, liked=False, owned=2)],
@@ -280,6 +334,8 @@ class TestGiftFlow(TestCase):
         self.assertFalse(world.ledger.snapshot().blocked)
         self.assertEqual(world.runner.sent, 2)
         self.assertEqual(world.runner.pending, "")
+        self.assertEqual(world.place, "world")
+        self.assertTrue(result.returned_home)
 
     def test_shortfall_buys_same_kind_twice_when_cheaper_basket_wins(self):
         people = [person(A_FU, [tile(73, A, liked=True, owned=1)], shared=12)]
@@ -364,6 +420,9 @@ class TestGiftFlow(TestCase):
         self.assertEqual(first.status, "blocked")
         self.assertEqual(world.sent, [])
         self.assertEqual(world.people[0]["received"], 0)
+        self.assertEqual(world.actions.count(GIFT_BUTTON), 1)
+        self.assertEqual(world.place, "world")
+        self.assertTrue(first.returned_home)
         record_id = world.runner.pending.strip()
         self.assertTrue(record_id)
         self.assertEqual([(r["id"], r["kind"]) for r in world.ledger.snapshot().blocking_for(GIFT_GROUP)],
@@ -373,6 +432,84 @@ class TestGiftFlow(TestCase):
         self.assertEqual(second.status, "blocked")
         self.assertEqual(len(world.actions), clicks_before)
         self.assertEqual(world.sent, [])
+
+
+class TestGiftCleanup(TestCase):
+    def test_profile_timeout_leaves_the_open_profile_and_keeps_original_reason(self):
+        class UnreadableProfile(FakeGiftWorld):
+            def read(self, frame=None, wanted=None):
+                if self.place == "profile":
+                    return None
+                return super().read(frame, wanted)
+
+        world = UnreadableProfile([person(A_FU, [tile(73, A, liked=True, owned=2)], shared=12)])
+        result = world.runner.run(config())
+        self.assertEqual(result.status, "blocked")
+        self.assertFalse(result.success)
+        self.assertEqual(result.reasons["gifts"],
+                         "未能核实页面或结果（profile / locked），已停止。")
+        self.assertEqual(world.place, "menu")
+        self.assertTrue(result.returned_home)
+        self.assertEqual(world.actions[-1], "esc")
+        self.assertEqual(world.sent, [])
+        self.assertEqual(world.buys, [])
+        self.assertEqual(world.runner.pending, "")
+        self.assertFalse(any("清场未确认" in note for note in result.notes))
+
+    def test_cleanup_failure_is_noted_without_replacing_the_original_error(self):
+        class StuckWrongVisitor(FakeGiftWorld):
+            def read(self, frame=None, wanted=None):
+                page = super().read(frame, wanted)
+                if self.place == "visitor":
+                    return Page("visitor", FA_SO, self.people[0]["level"], button=(970, 475))
+                return page
+
+            def _do_click(self, x, y):
+                if self.place == "visitor":
+                    return
+                super()._do_click(x, y)
+
+        world = StuckWrongVisitor([person(A_FU, [tile(73, A, liked=True, owned=2)], shared=12)])
+        result = world.runner.run(config())
+        original = "访客页面与同谋档案不一致，已停止。"
+        self.assertEqual(result.status, "blocked")
+        self.assertFalse(result.success)
+        self.assertEqual(result.reasons["gifts"], original)
+        self.assertFalse(result.returned_home)
+        self.assertEqual(world.place, "visitor")
+        self.assertTrue(any("清场未确认" in note for note in result.notes), result.notes)
+        self.assertIn(original, result.report)
+        self.assertIn("清场未确认", result.report)
+        self.assertEqual(world.sent, [])
+        self.assertEqual(world.buys, [])
+        self.assertEqual(world.runner.pending, "")
+        self.assertFalse(world.ledger.snapshot().blocked)
+
+    def test_cleanup_does_not_confirm_home_from_a_stale_observation(self):
+        world = FakeGiftWorld([person(A_FU, [tile(73, A, liked=True, owned=2)], shared=12)],
+                              start="world")
+        runner = world.runner
+
+        def unreadable():
+            raise RewardsError("清场时未能确认当前页面。")
+
+        original_recover = runner._recover_home
+        before_cleanup = []
+
+        def recover():
+            before_cleanup.append(len(world.actions))
+            return original_recover()
+
+        runner._observe_current = unreadable
+        runner._recover_home = recover
+        result = world.runner.run(config())
+        self.assertEqual(result.status, "completed")
+        self.assertTrue(result.success)
+        self.assertEqual(world.place, "world")
+        self.assertFalse(result.returned_home)
+        self.assertTrue(any("清场未确认" in note for note in result.notes), result.notes)
+        self.assertEqual(len(before_cleanup), 1)
+        self.assertEqual(len(world.actions), before_cleanup[0])
 
     def test_stop_and_foreground_loss_do_not_spend_or_leave_pending(self):
         class StopAfterRoster(FakeGiftWorld):

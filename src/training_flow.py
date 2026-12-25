@@ -40,6 +40,15 @@ from src.compat.ok_script.navigation import (
     hold_navigation_key,
     uses_foreground_navigation,
 )
+from src.daily_navigation import (
+    BACK as NAV_BACK,
+    MENU as NAV_MENU,
+    UNKNOWN as NAV_UNKNOWN,
+    WORLD as NAV_WORLD,
+    PageObservation,
+    classify_frame,
+    return_home as shared_return_home,
+)
 from src.daily_rewards import RewardsError
 from src.foreground_click import click_training_point
 from src.frame_geometry import (
@@ -52,7 +61,7 @@ from src.frame_geometry import (
 from src.input_guard import is_background_interaction, is_foreground_interaction
 from src.held_inputs import register_pause_listener
 from src import keybindings
-from src.task_control import task_stopped
+from src.task_control import is_task_cancel, task_stopped
 from src.training_combat import (
     _WEEKLY_OBJECTIVE_SCORE,
     AttackHold,
@@ -64,6 +73,23 @@ from src.training_reader import TRAINING_DUNGEON_OPTIONS, TRAINING_GROUPS
 
 
 EXERCISE = "实战锻炼"
+# Training entry recognises its own pages first.  Only these non-training
+# leftovers may be handed to the shared recovery; an unrecognised frame or a
+# page that looks like training itself is never backed out on a guess.
+_ENTRY_ESTATE_PAGES = {
+    "estate_report": "estate_report",
+    "estate": "estate",
+    "estate_city": "estate_city",
+}
+_ENTRY_RECOVERY_ACTIONS = {
+    "estate_report": NAV_BACK,
+    "estate": NAV_BACK,
+    "estate_city": NAV_BACK,
+}
+_ENTRY_RESTING_PAGES = frozenset((NAV_WORLD, NAV_MENU))
+_ENTRY_RECOVERY_RESULTS = frozenset(
+    set(_ENTRY_ESTATE_PAGES) | {"gift_profile"} | _ENTRY_RESTING_PAGES
+)
 _RATIO = re.compile(r"(\d{1,4})/(\d{1,4})")
 _MAP_TEMPLATES = {
     EXERCISE: "map",
@@ -1121,7 +1147,8 @@ class TrainingFlow:
     """Drive one training run from a confirmed page to a verified reward page."""
 
     def __init__(self, task, session, target, guard, *, combat_guard=None,
-                 clock=monotonic, sleep=None, goal_material=None):
+                 clock=monotonic, sleep=None, goal_material=None,
+                 entry_recovery=None):
         self.task = task
         self.session = session
         self.target = target
@@ -1153,6 +1180,7 @@ class TrainingFlow:
         self.observed_pages = []
         self.last_sample_reward = False
         self.last_sample_in_run = False
+        self.entry_recovery = entry_recovery or self._shared_entry_recovery
 
     @property
     def weekly(self):
@@ -1296,13 +1324,23 @@ class TrainingFlow:
         }
 
     def wait(self, accepted, timeout=10, *, reason="未确认历练下一步，停止操作",
-             reward=False, expected=None):
+             reward=False, expected=None, recover_entry=False):
         accepted = set(accepted)
         deadline = self.clock() + timeout
         last = None
+        recovery_attempted = False
         while self.clock() < deadline:
             self.guard()
             view = self.sample(reward)
+            if recover_entry and not recovery_attempted and view.page == "unknown":
+                # The training recogniser does not know the estate or gift
+                # pages.  Ask the shared recovery once for those known
+                # leftovers, then restart this bounded wait on a fresh frame.
+                recovery_attempted = True
+                self._recover_entry()
+                deadline = self.clock() + timeout
+                last = None
+                continue
             if expected and view.page == "result":
                 if expected == "single" and view.double_badge:
                     raise RuntimeError("单倍提交后出现双倍标记，需人工核对")
@@ -1313,6 +1351,58 @@ class TrainingFlow:
             last = view
             self._sleep(.08)
         raise RuntimeError(reason)
+
+    def _classify_entry_recovery(self, image):
+        """Decode only the known leftovers that may precede training entry."""
+        if self.task is not None and callable(getattr(self.task, "ocr", None)):
+            try:
+                from src.estate_reader import EstateReader
+                from src.estate import CITY, ESTATE, HOME, MENU, REPORT
+
+                reading = EstateReader(self.task).read(frame=image)
+                page = getattr(getattr(reading, "view", None), "page", None)
+                mapped = {
+                    REPORT: "estate_report",
+                    ESTATE: "estate",
+                    CITY: "estate_city",
+                    HOME: NAV_WORLD,
+                    MENU: NAV_MENU,
+                }.get(page)
+                if mapped in _ENTRY_RECOVERY_RESULTS:
+                    return PageObservation(mapped, "estate reader")
+            except Exception as error:
+                if is_task_cancel(error):
+                    raise
+                # A missed estate read is simply not evidence of that page.
+            shared = classify_frame(image, task=self.task)
+            if shared.page in _ENTRY_RECOVERY_RESULTS and shared.page != "estate_report":
+                # estate_report is accepted only from the full estate reader
+                # above; the others are resting pages or the safe profile page.
+                return shared
+        return PageObservation(NAV_UNKNOWN, "not a recognised training-entry leftover")
+
+    def _shared_entry_recovery(self):
+        return shared_return_home(
+            task=self.task,
+            classify=self._classify_entry_recovery,
+            actions=_ENTRY_RECOVERY_ACTIONS,
+        )
+
+    def _recover_entry(self):
+        self.guard()
+        result = self.entry_recovery()
+        if not getattr(result, "returned_home", False):
+            reason = getattr(result, "reason", "") or "unconfirmed"
+            end_page = getattr(result, "end_page", "unknown")
+            if reason == "stopped":
+                raise RewardsError("共享恢复时任务已停止，未继续历练", code="stopped")
+            raise RuntimeError(
+                f"未确认历练入口：共享恢复失败（reason={reason}，end={end_page}）"
+            )
+        end_page = getattr(result, "end_page", "")
+        if end_page not in _ENTRY_RESTING_PAGES:
+            raise RuntimeError(f"共享恢复未停在世界或主菜单（end={end_page}）")
+        self.guard()
 
     def send(self, view, *, reward=False):
         self.guard()
@@ -1411,7 +1501,7 @@ class TrainingFlow:
         view = self.wait(
             {"world", "menu", "roam", "travel", "gate_walk", "open_prompt",
              "difficulty", "enter", "battle"} | panel_pages, 8,
-            reason="未确认历练入口或下一页")
+            reason="未确认历练入口或下一页", recover_entry=True)
         for _ in range(8):
             if view.page == "world":
                 # F2 opens the to-do panel directly.  In the current client a

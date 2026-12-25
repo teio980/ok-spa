@@ -39,6 +39,8 @@ Everything else the step needs (``running``, ``config``, ``info``,
 
 from __future__ import annotations
 
+from copy import deepcopy
+
 
 def app_of(task):
     """Return the ok-script app object bound to ``task``.
@@ -65,3 +67,55 @@ def prepare_foreground(executor) -> bool:
         return False
     on_run()
     return True
+
+
+def borrowed_child(parent, original, *, name: str | None = None):
+    """Build a dormant child of an already-registered manual task instance.
+
+    The child is not registered, enabled or enqueued.  It borrows the parent's
+    executor thread and pause/stop ownership, exactly like a profile step.
+    ``original`` must be an idle, disabled registered instance: the child gets
+    a deep-copied config snapshot and never edits the manual task's settings.
+    The dynamic class keeps the original task's recognisable class name so
+    stats and failure diagnostics do not collapse into a generic ``Step``.
+    """
+    executor = getattr(parent, "executor", None)
+    if executor is None or original is None:
+        raise ValueError("a borrowed child needs both parent and registered task")
+    if getattr(original, "enabled", True) or getattr(original, "running", True):
+        raise ValueError("the registered manual task must be idle and disabled")
+    method = executor.method
+
+    class Borrowed(type(original)):
+        @property
+        def enabled(self):
+            return bool(parent.enabled) and parent.executor.method is method
+
+    Borrowed.__name__ = name or type(original).__name__
+    Borrowed.__qualname__ = Borrowed.__name__
+    child = Borrowed(executor, app_of(parent))
+    child.config = deepcopy(dict(original.config))
+    child.info = parent.info
+    child._borrowed_parent = parent
+    return child
+
+
+def run_borrowed_child(parent, child) -> bool | None:
+    """Bring the game forward, recheck ownership, then run the borrowed child.
+
+    The parent remains ``executor.current_task`` and owns stop/pause.  A
+    disabled parent or a changed input method is rejected before any run;
+    cancellation exceptions from the framework propagate to the parent.
+    Returns ``None`` when the child was not started (no foreground preparation
+    or ownership changed), otherwise the child's own return value unchanged so
+    the caller can distinguish "not run" from a task that ran and returned
+    ``False``.
+    """
+    if child is None or getattr(child, "_borrowed_parent", None) is not parent:
+        raise ValueError("child was not borrowed from this parent")
+    executor = parent.executor
+    if not prepare_foreground(executor):
+        return None
+    if not child.enabled:
+        return None
+    return child.run()

@@ -1,13 +1,16 @@
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
+
 from ok.core.translation import get_translations
 from ok.task.exceptions import TaskDisabledException
+from src import daily_navigation as navigation
+from src import keybindings
 from src.estate import (ASSIST, CITY, ESTATE, HOME, INCOME, MENU, ONE_KEY, REPORT,
                         EstateAction, EstateReading, EstateRun, EstateView)
-from src import keybindings
 from src.input_timing import KEY_HOLD_SECONDS
-from src.tasks.AutoEstateTask import AutoEstateTask
+from src.tasks.AutoEstateTask import AutoEstateTask, RECOVERY_ACTIONS
 
 
 def reading(view, buttons=None, reason=""):
@@ -389,6 +392,243 @@ class TestAutoEstateTask(unittest.TestCase):
         self.assertIn("assist reward was claimable", report_text)
         self.assertIn("Clicked '一键协助'", report_text)
         self.assertTrue(report_text.endswith("Returned to the main screen."))
+
+    def test_recovery_adapter_maps_only_known_estate_pages_and_falls_back_safely(self):
+        task = self.make_task()
+        task._reader = Mock()
+        image = object()
+        for estate_page, shared_page in (
+            (HOME, navigation.WORLD),
+            (MENU, navigation.MENU),
+            (CITY, "estate_city"),
+            (ESTATE, "estate"),
+            (REPORT, "estate_report"),
+        ):
+            task._reader.read.return_value = reading(EstateView(estate_page))
+            observation = task._recovery_page(image)
+            self.assertEqual(observation.page, shared_page)
+            task._reader.read.assert_called_with(frame=image)
+        self.assertEqual(
+            dict(RECOVERY_ACTIONS),
+            {
+                "estate_report": navigation.BACK,
+                "estate_city": navigation.BACK,
+                "estate": navigation.BACK,
+            },
+        )
+        self.assertTrue(all(action == navigation.BACK for action in RECOVERY_ACTIONS.values()))
+
+        task._reader.read.return_value = reading(EstateView())
+        with patch("src.tasks.AutoEstateTask.classify_frame",
+                   return_value=navigation.PageObservation("got")) as shared_classifier:
+            self.assertEqual(task._recovery_page(image).page, "got")
+        shared_classifier.assert_called_once_with(image, task=task)
+
+    def test_unconfirmed_run_is_backed_out_by_shared_recovery_and_records_actions(self):
+        task = self.make_task()
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        task.next_frame = lambda: frame
+        task._input_guard_obj = Mock()
+        task._input_guard_obj.check.return_value = Mock(ok=True)
+
+        class RecoveryReader:
+            def __init__(self):
+                self.pages = [REPORT, ESTATE, CITY, MENU, HOME]
+
+            def read(self, frame=None):
+                if frame is None:
+                    raise AssertionError("the cleanup adapter must read its own normalized frame")
+                return reading(EstateView(self.pages.pop(0)))
+
+        reader = RecoveryReader()
+        task._reader = reader
+        run = EstateRun(0)
+        original_note = "'一键协助' was still not a unique target; no click was sent."
+        run.abort("no_button", original_note)
+
+        result = task._return_to_safe_page(run)
+
+        self.assertTrue(result.returned_home)
+        self.assertEqual(result.start_page, "estate_report")
+        self.assertEqual(result.end_page, navigation.MENU)
+        self.assertEqual(result.reason, "")
+        self.assertEqual(reader.pages, [HOME])
+        self.assertTrue(run.home)
+        self.assertEqual(run.outcome, "no_button")
+        self.assertFalse(run.succeeded)
+        self.assertEqual(task.send_key.call_count, 3)
+        for call in task.send_key.call_args_list:
+            self.assertEqual(call.kwargs, {"down_time": KEY_HOLD_SECONDS, "after_sleep": 0.35})
+            self.assertEqual(call.args, (keybindings.key_for("back"),))
+        task.click_relative.assert_not_called()
+        expected_line = (
+            "Shared recovery: returned_home=True; start=estate_report; end=menu; "
+            "reason=returned_home; actions=[back estate_report->estate, "
+            "back estate->estate_city, back estate_city->menu]."
+        )
+        self.assertEqual(run.notes[-1], expected_line)
+        report = run.report()
+        self.assertIn(original_note, report)
+        self.assertIn(expected_line, report)
+        self.assertTrue(report.endswith("Returned to the main screen."))
+
+    def test_shared_recovery_failure_never_claims_home_or_masks_original_outcome(self):
+        task = self.make_task()
+        run = EstateRun(0)
+        original_note = "Receipt not confirmed before the timeout. Stopped; no retry was made."
+        run.abort("unconfirmed", original_note)
+        failed = navigation.NavigationResult(
+            False, "estate_report", "estate_report",
+            (navigation.NavigationStep("back", "estate_report", None, "estate_report"),),
+            "no_progress", "页面 'estate_report' 连续 2 次动作后仍可读",
+        )
+        with patch("src.tasks.AutoEstateTask.return_home", return_value=failed) as recover:
+            result = task._return_to_safe_page(run)
+
+        self.assertIs(result, failed)
+        recover.assert_called_once_with(
+            task, classify=task._recovery_page, actions=RECOVERY_ACTIONS,
+        )
+        self.assertFalse(run.home)
+        self.assertEqual(run.outcome, "unconfirmed")
+        self.assertTrue(run.finished)
+        self.assertFalse(run.succeeded)
+        expected_line = (
+            "Shared recovery: returned_home=False; start=estate_report; end=estate_report; "
+            "reason=no_progress; actions=[back estate_report->estate_report]; "
+            "detail=页面 'estate_report' 连续 2 次动作后仍可读."
+        )
+        self.assertEqual(run.notes[-1], expected_line)
+        report = run.report()
+        self.assertIn(original_note, report)
+        self.assertIn(expected_line, report)
+        self.assertIn("Main screen return was not confirmed.", report)
+        self.assertNotIn("Returned to the main screen.", report)
+
+    def test_shared_recovery_is_skipped_when_home_is_already_confirmed(self):
+        task = self.make_task()
+        run = EstateRun(0)
+        run.home = True
+        run.outcome = "verified"
+        run.finished = True
+        run.notes.append("Receipt verified.")
+        before = list(run.notes)
+        with patch("src.tasks.AutoEstateTask.return_home") as recover:
+            self.assertIsNone(task._return_to_safe_page(run))
+        recover.assert_not_called()
+        task.send_key.assert_not_called()
+        task.click_relative.assert_not_called()
+        self.assertTrue(run.home)
+        self.assertEqual(run.outcome, "verified")
+        self.assertEqual(run.notes, before)
+
+    def test_cleanup_never_sends_input_when_the_task_is_already_stopped(self):
+        task = self.make_task()
+        run = EstateRun(0)
+        run.abort("stopped", "The task was stopped before the final report.")
+        before = list(run.notes)
+        with patch("src.tasks.AutoEstateTask.return_home") as recover:
+            self.assertIsNone(task._return_to_safe_page(run))
+        recover.assert_not_called()
+        task.send_key.assert_not_called()
+        self.assertEqual(run.outcome, "stopped")
+        self.assertEqual(run.notes, before)
+
+        task = self.make_task()
+        task._enabled = False
+        run = EstateRun(0)
+        run.abort("no_button", "'一键协助' was still not unique; no click was sent.")
+        with patch("src.tasks.AutoEstateTask.return_home") as recover:
+            self.assertIsNone(task._return_to_safe_page(run))
+        recover.assert_not_called()
+        task.send_key.assert_not_called()
+        self.assertFalse(run.home)
+        self.assertEqual(run.outcome, "stopped")
+        self.assertIn("stopped before shared recovery could begin", run.notes[-1])
+        self.assertIn("no click was sent", run.report())
+        self.assertIn("Main screen return was not confirmed.", run.report())
+
+    def test_stop_during_shared_recovery_ends_input_and_marks_run_stopped(self):
+        task = self.make_task()
+        frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+        task.next_frame = lambda: frame
+        task._input_guard_obj = Mock()
+        task._input_guard_obj.check.return_value = Mock(ok=True)
+
+        class RecoveryReader:
+            def __init__(self):
+                self.pages = [ESTATE, ESTATE]
+
+            def read(self, frame=None):
+                return reading(EstateView(self.pages.pop(0)))
+
+        task._reader = RecoveryReader()
+        run = EstateRun(0)
+        run.abort("no_button", "Original failure stays in the report.")
+
+        def stop_on_back(*args, **kwargs):
+            task._enabled = False
+
+        task.send_key.side_effect = stop_on_back
+        result = task._return_to_safe_page(run)
+
+        self.assertFalse(result.returned_home)
+        self.assertEqual(result.reason, "stopped")
+        task.send_key.assert_called_once()
+        task.click_relative.assert_not_called()
+        self.assertFalse(run.home)
+        self.assertEqual(run.outcome, "stopped")
+        self.assertIn("returned_home=False", run.notes[-2])
+        self.assertIn("reason=stopped", run.notes[-2])
+        self.assertIn("Original failure stays in the report.", run.report())
+        self.assertIn("Main screen return was not confirmed.", run.report())
+
+    def test_cleanup_exceptions_are_reported_without_losing_the_original_outcome(self):
+        task = self.make_task()
+        run = EstateRun(0)
+        run.abort("unconfirmed", "Original receipt was not confirmed.")
+        with patch("src.tasks.AutoEstateTask.return_home", side_effect=RuntimeError("boom")), \
+                patch("src.tasks.AutoEstateTask.logger.exception"):
+            self.assertIsNone(task._return_to_safe_page(run))
+        self.assertFalse(run.home)
+        self.assertEqual(run.outcome, "unconfirmed")
+        self.assertIn("Shared recovery raised RuntimeError", run.notes[-1])
+        self.assertIn("Original receipt was not confirmed.", run.report())
+        self.assertNotIn("Returned to the main screen.", run.report())
+
+        task = self.make_task()
+        run = EstateRun(0)
+        run.abort("unconfirmed", "Original receipt was not confirmed.")
+        with patch("src.tasks.AutoEstateTask.return_home", side_effect=TaskDisabledException()):
+            self.assertIsNone(task._return_to_safe_page(run))
+        self.assertFalse(run.home)
+        self.assertEqual(run.outcome, "stopped")
+        self.assertIn("Shared recovery was cancelled", run.notes[-2])
+        self.assertIn("Original receipt was not confirmed.", run.report())
+        self.assertNotIn("Returned to the main screen.", run.report())
+
+    def test_failed_task_run_invokes_shared_cleanup_and_reports_its_real_result(self):
+        task = self.make_task()
+        fake_reader = Mock()
+        fake_reader.read.return_value = reading(EstateView(), reason="aspect")
+        recovered = navigation.NavigationResult(
+            True, "estate_report", navigation.WORLD,
+            (navigation.NavigationStep("back", "estate_report", None, "estate"),),
+        )
+        with patch("src.tasks.AutoEstateTask.EstateReader", return_value=fake_reader), \
+                patch("src.tasks.AutoEstateTask.return_home", return_value=recovered) as recover, \
+                patch("src.tasks.AutoEstateTask.record_event") as record_event:
+            self.assertFalse(task.run())
+        recover.assert_called_once_with(task, classify=task._recovery_page,
+                                        actions=RECOVERY_ACTIONS)
+        task.send_key.assert_not_called()
+        task.click_relative.assert_not_called()
+        record_event.assert_any_call("AutoEstateTask", "outcome_reader_error")
+        report = task.info_set.call_args.args[1]
+        self.assertIn("not 16:9", report)
+        self.assertIn("Shared recovery: returned_home=True; start=estate_report; end=world; "
+                      "reason=returned_home; actions=[back estate_report->estate].", report)
+        self.assertTrue(report.endswith("Returned to the main screen."))
 
 
 if __name__ == "__main__":

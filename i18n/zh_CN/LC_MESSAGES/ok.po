@@ -774,10 +774,10 @@ msgid "Auto Advance Story"
 msgstr "自动推进剧情"
 
 msgid ""
-"Automatically advances story dialogue by clicking the advance prompt or "
-"sending Space. Turn on 'Skip Story' to use story Skip buttons and "
+"Automatically advances story dialogue by sending the advance key (Space by "
+"default). Turn on 'Skip Story' to use story Skip buttons and "
 "confirmations instead. Only acts while the game window is foreground."
-msgstr "自动点击推进剧情提示或发送空格键推进对话。开启“跳过剧情”后改为识别并点击跳过按钮及确认按钮。仅在游戏窗口处于前台时生效。"
+msgstr "通过发送推进键（默认空格键）自动推进剧情对话。开启“跳过剧情”后改为识别并点击跳过按钮及确认按钮。仅在游戏窗口处于前台时生效。"
 
 msgid ""
 "Minimum template-matching confidence (0-1) required to accept the story Skip"

@@ -78,7 +78,7 @@ class TestAutoSkipStoryTask(unittest.TestCase):
         self.assertEqual(tr(task.name), "自动推进剧情")
         self.assertEqual(
             tr(task.description),
-            "自动点击推进剧情提示或发送空格键推进对话。开启“跳过剧情”后改为识别并点击跳过按钮及确认按钮。仅在游戏窗口处于前台时生效。",
+            "通过发送推进键（默认空格键）自动推进剧情对话。开启“跳过剧情”后改为识别并点击跳过按钮及确认按钮。仅在游戏窗口处于前台时生效。",
         )
         for text in task.config_description.values():
             self.assertNotEqual(tr(text), text)
@@ -107,7 +107,7 @@ class TestAutoSkipStoryTask(unittest.TestCase):
         self.assertIsNotNone(task.validate_config("Skip Story", 1))
         self.assertIsNone(task.validate_config("unknown", "ignored"))
 
-    def test_default_disabled_clicks_dialogue_anchor_without_skip_templates_or_ocr(self):
+    def test_default_disabled_sends_advance_key_for_dialogue_anchor_without_mouse_ocr_or_skip_templates(self):
         frame = self.image("skip_story_screen_16x9.png")
         task = self.make_task(frame=frame, skip_enabled=False)
         task.find_one = Mock(side_effect=AssertionError("skip templates must not run"))
@@ -116,19 +116,18 @@ class TestAutoSkipStoryTask(unittest.TestCase):
             self.assertTrue(task.run())
         task.find_one.assert_not_called()
         task.ocr.assert_not_called()
-        task.click_box.assert_called_once()
-        box = task.click_box.call_args.args[0]
-        # 视觉锚点给出 2560x1440 画布坐标，点击框必须落回 1920x1080 原始帧。
-        self.assertEqual((box.x, box.y, box.width, box.height), (960, 989, 1, 1))
-        self.assertEqual(box.name, "next")
-        self.assertGreater(box.confidence, 0.99)
-        self.assertEqual(task.click_box.call_args.kwargs, {"after_sleep": 0.1, "move_back": True})
+        # 推进提示命中后发送推进键，不点击、不唤醒或移动鼠标。
+        task.click_box.assert_not_called()
+        task.move.assert_not_called()
+        task._wake_cursor.assert_not_called()
+        task.send_key.assert_called_once_with("Space", after_sleep=0.1)
         self.assertEqual(task._last_click_at, 100.0)
         self.assertEqual(task._skip_pending_until, 0.0)
         self.assertEqual(task.info_set.call_args.args, ("Last Match", "1.00"))
         self.assertTrue(task.log_info.called)
         self.assertFalse(task.log_info.call_args.kwargs.get("notify", False))
-        task.send_key.assert_not_called()
+        self.assertIn("Space", task.log_info.call_args.args[0])
+        self.assertIn("advance prompt", task.log_info.call_args.args[0])
 
     def test_skip_visual_target_is_scaled_to_1280x720_window(self):
         frame = cv2.resize(
@@ -371,7 +370,7 @@ class TestAutoSkipStoryTask(unittest.TestCase):
         self.assertIn("Space", task.log_info.call_args.args[0])
         self.assertFalse(task.log_info.call_args.kwargs.get("notify", False))
 
-    def test_ocr_fallback_clicks_continue_prompt(self):
+    def test_ocr_fallback_sends_space_for_continue_prompt(self):
         frame = self.image("login_screen.png")
         task = self.make_task(frame=frame, skip_enabled=False)
         top_auto = [ocr_word("自动", x=100, y=50, width=80, height=30)]
@@ -379,15 +378,16 @@ class TestAutoSkipStoryTask(unittest.TestCase):
         task.ocr = Mock(side_effect=[top_auto, [], bottom_continue, []])
         with patch("src.tasks.AutoSkipStoryTask.time.monotonic", return_value=100.0):
             self.assertTrue(task.run())
-        task.send_key.assert_not_called()
-        task.click_box.assert_called_once()
-        box = task.click_box.call_args.args[0]
-        # OCR 框使用 2560x1440 画布坐标，需按 1920x1080 原始帧缩放。
-        self.assertEqual(box.name, "next")
-        self.assertEqual((box.x, box.y, box.width, box.height), (364, 776, 218, 32))
-        self.assertEqual(task.click_box.call_args.kwargs, {"after_sleep": 0.1, "move_back": True})
+        task.send_key.assert_called_once_with("Space", after_sleep=0.1)
+        task.click_box.assert_not_called()
+        task.move.assert_not_called()
+        task._wake_cursor.assert_not_called()
+        self.assertEqual(task._last_click_at, 100.0)
+        self.assertEqual(task.info_set.call_args.args, ("Last Match", "0.96"))
+        self.assertIn("Space", task.log_info.call_args.args[0])
+        self.assertIn("advance prompt", task.log_info.call_args.args[0])
 
-    def test_ocr_target_is_scaled_to_1280x720_window(self):
+    def test_ocr_continue_prompt_uses_space_on_1280x720_window(self):
         frame = cv2.resize(
             self.image("login_screen.png"), (1280, 720), interpolation=cv2.INTER_AREA,
         )
@@ -397,12 +397,9 @@ class TestAutoSkipStoryTask(unittest.TestCase):
         task.ocr = Mock(side_effect=[top_auto, [], bottom_continue, []])
         with patch("src.tasks.AutoSkipStoryTask.time.monotonic", return_value=100.0):
             self.assertTrue(task.run())
-        task.click_box.assert_called_once()
-        box = task.click_box.call_args.args[0]
-        self.assertEqual((box.x, box.y, box.width, box.height), (242, 517, 145, 22))
-        self.assertEqual(box.name, "next")
-        self.assertTrue(0 <= box.x < 1280 and box.x + box.width <= 1280)
-        self.assertTrue(0 <= box.y < 720 and box.y + box.height <= 720)
+        task.send_key.assert_called_once_with("Space", after_sleep=0.1)
+        task.click_box.assert_not_called()
+        task.move.assert_not_called()
 
     def test_ocr_fallback_is_throttled_but_can_act_again_after_interval(self):
         frame = self.image("login_screen.png")
@@ -446,7 +443,7 @@ class TestAutoSkipStoryTask(unittest.TestCase):
                 task.click_box.assert_not_called()
                 task.ocr.assert_not_called()
 
-    def test_focus_loss_after_anchor_detection_drops_click(self):
+    def test_focus_loss_after_anchor_detection_drops_advance_key(self):
         frame = self.image("skip_story_screen_16x9.png")
         task = self.make_task(frame=frame, skip_enabled=False)
         task._is_foreground = Mock(side_effect=[True, False])
@@ -454,6 +451,8 @@ class TestAutoSkipStoryTask(unittest.TestCase):
         with patch("src.tasks.AutoSkipStoryTask.time.monotonic", return_value=100.0):
             self.assertFalse(task.run())
         task.click_box.assert_not_called()
+        task.send_key.assert_not_called()
+        task.move.assert_not_called()
         self.assertEqual(task._last_click_at, 0.0)
 
     def test_disabling_skip_while_pending_clears_pending_and_returns_to_talk(self):
@@ -474,10 +473,10 @@ class TestAutoSkipStoryTask(unittest.TestCase):
         self.assertEqual(task._skip_pending_until, 0.0)
         self.assertEqual(task._skip_pending_polls, 0)
         task.find_one.assert_not_called()
-        task.click_box.assert_called_with(
-            ANY, after_sleep=0.1, move_back=True,
-        )
-        self.assertEqual(task.click_box.call_args.args[0].name, "next")
+        # 关闭“跳过剧情”后回到键盘推进，不再点击推进提示。
+        task.click_box.assert_called_once_with(ANY, after_sleep=0.1, move_back=True)
+        self.assertIs(task.click_box.call_args.args[0], skip_box)
+        task.send_key.assert_called_once_with("Space", after_sleep=0.1)
 
     def test_foreground_click_wakes_cursor_before_clicking_and_restores_afterwards(self):
         task = self.make_task(skip_enabled=True)

@@ -5,8 +5,11 @@ from ok import Logger
 from ok.task.exceptions import TaskDisabledException
 
 from src import keybindings
-from src.estate import (ASSIST, ESTATE, INCOME, ONE_KEY, UNKNOWN, EstateAction, EstateRun,
-                        delta)
+from src.daily_navigation import (BACK as NAV_BACK, MENU as NAV_MENU, PageObservation,
+                                  UNKNOWN as NAV_UNKNOWN, WORLD as NAV_WORLD, classify_frame,
+                                  return_home)
+from src.estate import (ASSIST, CITY, ESTATE, HOME, INCOME, MENU, ONE_KEY, REPORT, UNKNOWN,
+                        EstateAction, EstateRun, delta)
 from src.estate_reader import REF_HEIGHT, REF_WIDTH, EstateReader
 from src.frame_geometry import map_reference_point
 from src.input_timing import KEY_HOLD_SECONDS
@@ -21,6 +24,22 @@ logger = Logger.get_logger(__name__)
 
 # The rest of the app is 16:10 capable; this calibrated panel reader is 16:9 only.
 FATAL_READER_REASONS = {"aspect", "capture"}
+
+# The shared recovery works with page ids supplied by each task.  Only the
+# ordinary back key (or the shared dismiss for known overlays) may be used here;
+# recovery must never click one-key assist, claim, exchange or confirm.
+RECOVERY_PAGES = {
+    HOME: NAV_WORLD,
+    MENU: NAV_MENU,
+    CITY: "estate_city",
+    ESTATE: "estate",
+    REPORT: "estate_report",
+}
+RECOVERY_ACTIONS = {
+    "estate_report": NAV_BACK,
+    "estate_city": NAV_BACK,
+    "estate": NAV_BACK,
+}
 
 
 class AutoEstateTask(ForegroundGuard, MyBaseTask):
@@ -238,6 +257,63 @@ class AutoEstateTask(ForegroundGuard, MyBaseTask):
         )
         return report
 
+    def _recovery_page(self, image):
+        """Decode a normalized cleanup frame for the shared navigation module."""
+        reading = self._reader.read(frame=image)
+        page = RECOVERY_PAGES.get(reading.view.page)
+        if page is not None:
+            return PageObservation(page)
+        # The estate reader did not claim this screen.  Let the shared
+        # classifier recognise only its own proven overlays/menus; anything
+        # else stays unknown and receives no input.
+        return classify_frame(image, task=self)
+
+    def _return_to_safe_page(self, run):
+        """Use the one shared, bounded recovery after an unconfirmed estate run.
+
+        The original outcome is kept.  ``run.home`` and the report only reflect
+        what the shared observer actually confirmed on freshly captured frames.
+        """
+        if run.home or run.outcome == "stopped":
+            return None
+        if self._is_stopped():
+            run.abort("stopped", "The task was stopped before shared recovery could begin; "
+                      "no cleanup input was sent.")
+            return None
+        try:
+            result = return_home(
+                self,
+                classify=self._recovery_page,
+                actions=RECOVERY_ACTIONS,
+            )
+        except Exception as error:
+            if is_task_cancel(error):
+                run.notes.append("Shared recovery was cancelled because the task stopped.")
+                run.abort("stopped", "The task was stopped during shared recovery; no further "
+                          "cleanup input was sent.")
+                return None
+            logger.exception(error)
+            run.notes.append(f"Shared recovery raised {type(error).__name__}; the main screen "
+                              "was not confirmed by cleanup.")
+            return None
+
+        actions = ", ".join(
+            f"{step.action} {step.page}->{step.observed_after or '?'}"
+            for step in result.steps
+        ) or "none"
+        detail = f"; detail={result.detail}" if result.detail else ""
+        run.notes.append(
+            f"Shared recovery: returned_home={bool(result.returned_home)}; "
+            f"start={result.start_page}; end={result.end_page}; "
+            f"reason={result.reason or ('returned_home' if result.returned_home else 'unknown')}; "
+            f"actions=[{actions}]{detail}."
+        )
+        run.home = bool(result.returned_home)
+        if result.reason == "stopped":
+            run.abort("stopped", "The task was stopped during shared recovery; no further "
+                      "cleanup input was sent.")
+        return result
+
     def run(self):
         self._reader = EstateReader(self, float(self.config.get("OCR Threshold", 0.75)))
         run = EstateRun(
@@ -277,6 +353,10 @@ class AutoEstateTask(ForegroundGuard, MyBaseTask):
         # The stop button may be pressed after the last game action succeeded
         # but before this final report.  Do not announce that result as a
         # success or let the daily runner start its next module.
+        if run.outcome != "stopped" and self._is_stopped():
+            run.abort("stopped", "The task was stopped before the final report.")
+        if not run.home:
+            self._return_to_safe_page(run)
         if run.outcome != "stopped" and self._is_stopped():
             run.abort("stopped", "The task was stopped before the final report.")
         self._report(run)

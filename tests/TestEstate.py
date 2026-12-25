@@ -145,13 +145,82 @@ class TestEstateRun(unittest.TestCase):
         driver.tick(RECEIPT)
         driver.tick(replace(RECEIPT, buttons={ASSIST: (1841, 169)}))
         ambiguous = read(REPORT, {ONE_KEY: None})
-        self.assertIsNone(driver.tick(ambiguous))
-        self.assertIsNone(driver.tick(ambiguous))
+        action_count = len(driver.actions)
+        started = driver.now
+        # The report title is readable, but the new button is not (yet) a
+        # unique target.  Keep observing instead of abandoning a fresh report.
+        self.assertIsNone(driver.tick(ambiguous))  # first report frame: settling
+        self.assertIsNone(driver.tick(ambiguous))  # stable report: start bounded reread
+        self.assertFalse(driver.run.finished)
+        self.assertEqual(len(driver.actions), action_count)
+        for _ in range(100):
+            if driver.run.finished:
+                break
+            self.assertIsNone(driver.tick(ambiguous))
+        self.assertGreaterEqual(driver.now - started, 5.0)
+        self.assertLess(driver.now - started, 5.5)
         self.assertTrue(driver.run.finished)
         self.assertEqual(driver.run.outcome, "no_button")
         self.assertFalse(driver.run.succeeded)
+        self.assertEqual(len(driver.actions), action_count)
         self.assertFalse(any(a.target == ONE_KEY for a in driver.actions))
         self.assertIn("no click was sent", driver.run.report())
+        self.assertIn("stable rereading", driver.run.report())
+
+    def test_transiently_unreadable_one_key_is_clicked_once_after_stable_reread(self):
+        driver = Driver(self, read_only=False)
+        driver.go_to_estate()
+        driver.tick(RECEIPT)
+        driver.tick(replace(RECEIPT, buttons={ASSIST: (1841, 169)}))
+        ambiguous = read(REPORT, {ONE_KEY: None})
+        self.assertIsNone(driver.tick(ambiguous))
+        for _ in range(5):
+            self.assertIsNone(driver.tick(ambiguous))
+        self.assertFalse(driver.run.finished)
+        readable = read(REPORT, {ONE_KEY: (1219, 988)})
+        action = driver.tick(readable)
+        self.assertEqual((action.kind, action.target, action.point, action.source),
+                         ("click", ONE_KEY, (1219, 988), REPORT))
+        self.assertEqual(sum(a.target == ONE_KEY for a in driver.actions), 1)
+        self.assertEqual(driver.run.assist_pending, ONE_KEY)
+        self.assertIsNone(driver.tick(readable))  # settle after the click; never a second click
+        self.assertEqual(sum(a.target == ONE_KEY for a in driver.actions), 1)
+        self.assertIn("became uniquely readable", driver.run.report())
+        self.assertIn("sending the assist click once", driver.run.report())
+
+    def test_one_key_reread_budget_is_not_cut_short_by_the_report_step_timeout(self):
+        driver = Driver(self, read_only=False, step_timeout=1.0, assist_target_wait=3.0)
+        driver.go_to_estate()
+        driver.tick(RECEIPT)
+        prompt = replace(RECEIPT, buttons={ASSIST: (1841, 169)})
+        driver.tick(prompt)
+        ambiguous = read(REPORT, {ONE_KEY: None})
+        action_count = len(driver.actions)
+        started = driver.now
+        for _ in range(100):
+            if driver.run.finished:
+                break
+            driver.tick(ambiguous, step=0.1)
+        self.assertGreaterEqual(driver.now - started, 3.0)
+        self.assertLess(driver.now - started, 3.5)
+        self.assertEqual(driver.run.outcome, "no_button")
+        self.assertEqual(len(driver.actions), action_count)
+        self.assertIn("still not a unique target", driver.run.report())
+
+    def test_one_key_reread_accepts_the_first_readable_target_within_budget(self):
+        driver = Driver(self, read_only=False, assist_target_wait=2.0)
+        driver.go_to_estate()
+        driver.tick(RECEIPT)
+        driver.tick(replace(RECEIPT, buttons={ASSIST: (1841, 169)}))
+        for _ in range(8):
+            driver.tick(read(REPORT, {ONE_KEY: None}), step=0.25)
+        self.assertFalse(driver.run.finished)
+        # An extra animated label does not invalidate the report identity; the
+        # first frame with a unique target is accepted without waiting longer.
+        target = read(REPORT, {ONE_KEY: (1219, 988), "动画提示": (600, 500)})
+        action = driver.tick(target)
+        self.assertEqual((action.kind, action.target), ("click", ONE_KEY))
+        self.assertEqual(sum(a.target == ONE_KEY for a in driver.actions), 1)
 
     def test_unreadable_screen_after_the_prompt_click_stops_without_blind_retry(self):
         driver = Driver(self, read_only=False, loading_timeout=8.0)

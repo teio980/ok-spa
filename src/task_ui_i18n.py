@@ -283,8 +283,8 @@ _rule(
 )
 _rule(
     r"Story dialogue advance prompt detected \(confidence (?P<confidence>\d+\.\d+)\); "
-    r"clicked it to advance the dialogue\.",
-    _format("检测到剧情对话推进提示（置信度 {confidence}），已点击推进对话。"),
+    r"sent (?P<key>\S+) to advance the dialogue\.",
+    _format("检测到剧情对话推进提示（置信度 {confidence}），已发送 {key} 推进对话。"),
 )
 _rule(
     r"Story dialogue subtitle detected \(confidence (?P<confidence>\d+\.\d+)\); "

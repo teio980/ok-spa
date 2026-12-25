@@ -448,7 +448,7 @@ class TestAutoDailyPlanIntegration(unittest.TestCase):
             self.assertFalse(task.run())
         self.assertEqual(calls, [
             ("extras", ["mail"]), ("rewards", ["pass"]), ("extras", ["activity"]),
-            "estate", ("rewards", ["roam", "plan"]),
+            "estate", ("rewards", ["roam"]), ("rewards", ["plan"]),
         ])
         extras.assert_called()
         rewards.assert_called()
@@ -456,14 +456,15 @@ class TestAutoDailyPlanIntegration(unittest.TestCase):
         saved = self.saved_report(task)
         self.assertEqual(saved["status"], "failed")
         self.assertFalse(saved["success"])
-        self.assertEqual(len(saved["modules"]), 5)
+        self.assertEqual(len(saved["modules"]), 6)
         self.assertEqual([item["module"] for item in saved["modules"]],
                          ["daily_extras", "daily_rewards", "daily_extras",
-                          "city_estate", "daily_rewards"])
+                          "city_estate", "daily_rewards", "daily_rewards"])
         self.assertIn(
             "Step results: Mail claim-all=failed; Detective Pass rewards=failed; "
             "Activity page claims=failed; City Estate income=completed; Roam rewards=failed; "
-            "Stage Plan rewards=completed.",
+            "Stage Plan rewards=completed; Auto Training=skipped; Partner gifts=skipped; "
+            "Clean up Coffee with idle itinerary=skipped.",
             saved["message"],
         )
         self.assertNotIn("Skipped remaining daily steps", saved["message"])
@@ -753,6 +754,8 @@ class TestDailyPlanPanel(unittest.TestCase):
 
 
 class TestDailyTasksPage(unittest.TestCase):
+    """Page-level contracts for the free-form queue (replaces the old fixed-plan page)."""
+
     def _run_script(self, script):
         env = os.environ.copy()
         env["QT_QPA_PLATFORM"] = "offscreen"
@@ -763,25 +766,28 @@ class TestDailyTasksPage(unittest.TestCase):
         self.assertEqual(result.returncode, 0, msg=result.stdout + "\n" + result.stderr)
         return result.stdout
 
-    def test_dedicated_page_renders_switches_order_and_run_gating(self):
+    def test_queue_page_renders_every_default_row_and_extra_task_options(self):
         script = r'''
             from types import SimpleNamespace
-            from unittest.mock import Mock, patch
             from PySide6.QtWidgets import QApplication
             from ok import og
             from ok.ui.qt.common.config import Language, cfg
-
             app = QApplication.instance() or QApplication([])
             cfg.language = Language.CHINESE_SIMPLIFIED
             from ok.ui.qt.kit.theme import theme, Theme
             theme.set_theme(Theme.LIGHT)
             theme.install(app)
-
+            from src import daily_queue
             from src.daily_plan import DAILY_STEPS, DEFAULT_PLAN_ORDER, ORDER_KEY, VERSION_KEY
             from src.game_close import CLOSE_AFTER_DAILY_KEY
-            import src.daily_tasks_page as page_module
             from src.daily_tasks_page import DailyTasksPage
-
+            daily_queue.TASK_OPTIONS = tuple(
+                daily_queue.TaskOption(task_id, title_zh, title_en)
+                for task_id, title_zh, title_en in (
+                    ("AutoCoffeeTask", "咖啡工坊", "Coffee Workshop"),
+                    ("CustomFutureTask", "未来的自定义任务", "A future custom task"),
+                )
+            )
             class Config(dict):
                 def __init__(self, defaults):
                     super().__init__(defaults)
@@ -791,20 +797,16 @@ class TestDailyTasksPage(unittest.TestCase):
                 def reset_to_default(self):
                     self.clear()
                     self.update(self.defaults)
-
             defaults = {step.config_key: step.default_enabled for step in DAILY_STEPS}
             defaults.update({
-                'Claim Daily Rewards': True, ORDER_KEY: list(DEFAULT_PLAN_ORDER),
-                VERSION_KEY: 1, 'Read Only (No Claim)': True,
-                CLOSE_AFTER_DAILY_KEY: False,
+                ORDER_KEY: list(DEFAULT_PLAN_ORDER), VERSION_KEY: 1,
+                'Read Only (No Claim)': True, CLOSE_AFTER_DAILY_KEY: False,
             })
             task = SimpleNamespace(
                 config=Config(defaults), default_config=Config(defaults), info={},
-                enabled=False, running=False, paused=False,
-                first_run_alert=None,
+                enabled=False, running=False, paused=False, first_run_alert=None,
             )
-            executor = SimpleNamespace(get_task_by_class=lambda cls: task,
-                                       exclusive_owner=None)
+            executor = SimpleNamespace(get_task_by_class=lambda cls: task, exclusive_owner=None)
             og.executor = executor
             page = DailyTasksPage()
             page.executor = executor
@@ -814,729 +816,166 @@ class TestDailyTasksPage(unittest.TestCase):
             try:
                 assert page.name == 'Daily Tasks'
                 assert page.detail_title.text() == '日常任务'
-                assert not page.detail_description.isHidden()
-                assert page.detail_title.toolTip() == ''
-                assert list(page._plan.rows) == [s.id for s in DAILY_STEPS]
-                assert page._plan.heading.isHidden() and page._plan.help_label.isHidden()
-                for removed in (
-                    'tabs', 'pages', 'detail_fields', 'info_table', 'info_tab',
-                    'settings_scroll', 'header_run_button', 'status_label',
-                    'state_pill', 'state_detail',
-                ):
-                    assert not hasattr(page, removed), removed
-                from PySide6.QtCore import Qt
-                assert page.select_all_checkbox.checkState() == Qt.CheckState.PartiallyChecked
-                assert page.select_all_checkbox.isEnabled()
-                assert page.run_button.isEnabled() and not page.stop_button.isEnabled()
-                assert not page.reset_button.isEnabled()
+                assert not hasattr(page, '_plan')
+                expected = [daily_queue.builtin_row(step_id)['key'] for step_id in DEFAULT_PLAN_ORDER]
+                assert list(page._row_widgets) == expected
+                assert [row['key'] for row in page._rows] == expected
+                assert page.count_label.text() == '已启用 4 / 9'
+                assert page.add_button.isEnabled() is False
+                assert '选单' in page.add_button.toolTip()
+                combo = [
+                    (page.add_combo.itemData(i), page.add_combo.itemText(i))
+                    for i in range(1, page.add_combo.count())
+                ]
+                assert combo == [
+                    (('task', 'AutoCoffeeTask'), '咖啡工坊'),
+                    (('task', 'CustomFutureTask'), '未来的自定义任务'),
+                ], combo
+                assert all(not page.add_combo.itemText(i).startswith('内置') for i in range(page.add_combo.count()))
+                assert page.run_button.isEnabled()
+                assert '只读预览只核对城市地产' in page.run_button.toolTip()
+                assert not page.stop_button.isEnabled()
                 assert page.close_game_checkbox.isEnabled()
                 assert not page.close_game_checkbox.isChecked()
-                assert '默认关闭' in page.close_game_checkbox.toolTip()
-                assert not hasattr(page._plan.rows['estate'], 'state_label')
-                assert '只读预览只核对城市地产' in page.run_button.toolTip()
                 assert not page.grab().isNull()
-
-                # Select-all cycles all nine switches and reports tri-state clearly.
-                page.select_all_checkbox.click()
-                app.processEvents()
-                assert all(task.config[s.config_key] for s in DAILY_STEPS)
-                assert page.select_all_checkbox.checkState() == Qt.CheckState.Checked
-                assert page._plan.count_label.text() == '已启用 9 / 9'
-                assert task.config[CLOSE_AFTER_DAILY_KEY] is False
-                assert not page.close_game_checkbox.isChecked()
-                page.select_all_checkbox.click()
-                app.processEvents()
-                assert not any(task.config[s.config_key] for s in DAILY_STEPS)
-                assert page.select_all_checkbox.checkState() == Qt.CheckState.Unchecked
-                assert page._plan.count_label.text() == '全部已停用'
-                assert not page.run_button.isEnabled()
-                assert '没有启用的步骤' in page.run_button.toolTip()
-                calls = []
-                with patch.object(page_module, '_confirm_dialog',
-                                  side_effect=lambda *args: calls.append(args) or True):
-                    page.reset_button.click()
-                app.processEvents()
-                assert len(calls) == 1 and calls[0][0] is page and calls[0][1] == '恢复默认日常计划'
-                assert page._plan.count_label.text() == '已启用 4 / 9'
-                assert page.select_all_checkbox.checkState() == Qt.CheckState.PartiallyChecked
-
-                # Individual switches persist immediately; grip reordering updates
-                # the saved order, while the right side shows only title and help.
-                page._plan.rows['mail'].switch.click()
-                app.processEvents()
-                assert task.config['Claim Mail Rewards'] is True
-                assert page._plan.count_label.text() == '已启用 5 / 9'
-                assert page.reset_button.isEnabled()
-                assert page._plan.shift_step('mail', -1) is True
-                app.processEvents()
-                assert task.config[ORDER_KEY][-3:] == ['mail', 'activity', 'coffee_idle']
-                page._plan.select_step('mail')
-                app.processEvents()
-                assert page.detail_title.text() == page._plan.rows['mail'].title
-                assert page.detail_description.text() == page._plan.rows['mail'].help_text
-                assert not page.detail_description.isHidden()
-                assert page.detail_title.toolTip() == ''
-                from ok.ui.qt.kit import Label
-                visible_detail = ' '.join(
-                    label.text() for label in page.detail_card.findChildren(Label)
-                    if label.isVisible()
-                )
-                for hidden_term in (
-                    '当前状态', '执行顺序', '运行选项', '安全规则', '运行信息',
-                    '它在计划中的位置', '当前开关', '只读模式', '运行状态',
-                    '只读（不领取）', '尚未运行', '将执行', '恢复默认日常计划',
-                ):
-                    assert hidden_term not in visible_detail, hidden_term
-                assert page.select_all_checkbox.isVisible()
-                assert page.reset_button.isVisible()
-                assert page.run_button.isVisible() and page.stop_button.isVisible()
-                page._plan.select_step(None)
-                app.processEvents()
-                assert page.detail_title.text() == '日常任务'
-
-                # Read Only does not run enabled claims, and no-estate means no run.
-                page._plan.rows['estate'].switch.click()
-                app.processEvents()
-                assert not page.run_button.isEnabled()
-                assert '只读模式只会核对城市地产' in page.run_button.toolTip()
-                page._plan.rows['estate'].switch.click()
-                assert page.run_button.isEnabled()
-
-                # Confirmed reset restores order/switches but preserves run options.
-                with patch.object(page_module, '_confirm_dialog',
-                                  side_effect=lambda *args: calls.append(args) or False):
-                    page.reset_button.click()
-                assert task.config['Claim Mail Rewards'] is True
-                assert len(calls) == 2 and calls[1][0] is page and calls[1][1] == '恢复默认日常计划'
-                assert page.read_only_checkbox.isChecked()
-                page.read_only_checkbox.click()
-                app.processEvents()
-                assert task.config['Read Only (No Claim)'] is False
-                page.close_game_checkbox.click()
-                app.processEvents()
-                assert task.config[CLOSE_AFTER_DAILY_KEY] is True
-                assert page.close_game_checkbox.isChecked()
-                with patch.object(page_module, '_confirm_dialog',
-                                  side_effect=lambda *args: calls.append(args) or True):
-                    page.reset_button.click()
-                app.processEvents()
-                assert len(calls) == 3
-                assert task.config['Claim Mail Rewards'] is False
-                assert task.config[ORDER_KEY] == ['training','estate','gifts','roam','pass','plan','activity','mail','coffee_idle']
-                assert task.config['Read Only (No Claim)'] is False
-                assert task.config[CLOSE_AFTER_DAILY_KEY] is True
-                assert page.close_game_checkbox.isChecked()
-                assert not page.reset_button.isEnabled()
-                assert page._plan.count_label.text() == '已启用 4 / 9'
-                page.close_game_checkbox.click()
-                app.processEvents()
-                assert task.config[CLOSE_AFTER_DAILY_KEY] is False
-                assert not page.reset_button.isEnabled()
-                page.close_game_checkbox.click()
-                app.processEvents()
-                assert task.config[CLOSE_AFTER_DAILY_KEY] is True
-
-                # The training row edits the same embedded task settings that
-                # the standalone task uses; an enabled but incomplete setup
-                # is explained and cannot be started from this page.
-                from src import training_options, training_queue
-                from src.hover_help import HelpCue
-                def pick(combo, value):
-                    index = combo.findData(value)
-                    if index < 0:
-                        index = combo.findText(value)
-                    assert index >= 0, value
-                    combo.setCurrentIndex(index)
-                    app.processEvents()
-
-                panel = page.training_panel
-                page._plan.select_step('mail')
-                app.processEvents()
-                assert not panel.isVisible()
-                assert panel.category_combo.currentText() == training_options.NOT_SELECTED
-                assert panel.dungeon_combo.currentText() == training_options.CHOOSE
-                assert not panel.dungeon_combo.isEnabled()
-                assert panel.mode_combo.currentData() == 'Until Stamina Runs Out'
-                assert panel.multiplier_combo.currentData() == 'Auto'
-                assert not panel.runs_input.isVisible()
-                assert not panel._row_titles[panel.runs_input].isVisible()
-                # Enabling training reveals its own settings automatically;
-                # the switch alone does not guess a dungeon for the user.
-                page._plan.rows['training'].switch.click()
-                app.processEvents()
-                assert task.config['Run Auto Training'] is True
-                assert page._plan.selected_step_id == 'training'
-                assert panel.isVisible() and page.read_only_checkbox.isVisible()
-                assert page.detail_title.text() == page._plan.rows['training'].title
-                assert page.detail_description.text() == page._plan.rows['training'].help_text
-                assert not page.detail_description.isHidden()
-                assert page.detail_title.toolTip() == ''
-                assert not page.run_button.isEnabled()
-                assert '已启用自动历练，但还没选好副本' in page.run_button.toolTip()
-
-                category = training_options.SUPPORTED_CATEGORIES[0]
-                dungeon = training_options.dungeons_in(category)[0]
-                pick(panel.category_combo, category)
-                assert task.config[training_options.TRAINING_DUNGEON_CATEGORY] == category
-                assert panel.dungeon_combo.isEnabled()
-                assert panel.dungeon_combo.currentText() == training_options.CHOOSE
-                assert not page.run_button.isEnabled()
-                pick(panel.dungeon_combo, dungeon)
-                assert task.config[category] == dungeon
-                assert page.run_button.isEnabled()
-                pick(panel.mode_combo, 'Fixed Number of Runs')
-                assert task.config['Training Mode'] == 'Fixed Number of Runs'
-                assert panel.runs_input.isVisible() and panel.runs_input.isEnabled()
-                assert panel._row_titles[panel.runs_input].isVisible()
-                panel.runs_input.setValue(5)
-                pick(panel.multiplier_combo, '2x')
-                panel.reserve_input.setValue(30)
-                panel.timeout_input.setValue(180)
-                app.processEvents()
-                assert task.config['Training Runs'] == 5
-                assert task.config['Training Claim Multiplier'] == '2x'
-                assert task.config['Training Reserved Stamina'] == 30
-                assert task.config['Training Combat Timeout (s)'] == 180.0
-                assert '偶数' not in panel.note.text()
-                assert '消耗体力' in panel.note.text()
-                assert '只读预览不执行历练' in panel.note.text()
-                assert panel.note.isHidden()
-                assert panel.category_combo.toolTip() == ''
-                training_cues = panel.findChildren(HelpCue)
-                assert len(training_cues) == 9
-                training_help = {cue.objectName(): cue.toolTip() for cue in training_cues}
-                assert training_help == {
-                    'trainingDungeonCategoryHelp': '要挑战的历练副本分类。',
-                    'trainingDungeonHelp': '当前分类中要挑战的具体副本。选择「跟随培养目标刷取」时，这里改为选择培养目标页上的材料分类。',
-                    'trainingModeHelp': '历练的结束方式：刷到体力不足，或完成固定轮数。',
-                    'trainingRunsHelp': '固定轮数模式下要完成的历练轮数。',
-                    'trainingMultiplierHelp': '领取历练奖励时的倍率：自动、单倍或双倍。',
-                    'trainingReserveHelp': '保留不参与历练的精力（0–240）。大于 0 时每场结算后不点「再来一次」，而是退回世界界面并重新进入历练列表读取实际余额，再决定是否继续；余额等于预留值时不入场。0 表示保持原有行为。',
-                    'trainingTimeoutHelp': '单场战斗的超时时间（秒）。',
-                    'trainingQueueEnabledHelp': '按顺序执行多个历练条目。开启后，上方的副本分类、具体副本、模式和目标轮数不参与队列；领奖倍率、预留精力与战斗超时对整队生效。某项未按计划完成、扣费待人工核对、窗口失焦或手动停止时，整队停止。',
-                    'trainingQueueListHelp': '按顺序编辑队列条目。每条包含分类、副本与 1–8 场，最多 8 条，可以重复添加。整队共用同一份精力预算与预留；结果不明或余额不够开下一场时停止。无法直达且尚未发出任何输入时，按返回键返回世界并尝试下一条。',
-                }
-                assert not any(
-                    phrase in tip
-                    for tip in training_help.values()
-                    for phrase in ('默认', '不会', '报错', '释放', '消耗', '重案回顾', '最高已解锁')
-                ), training_help
-                assert all(cue.toolTip() != panel.note.text() for cue in training_cues)
-                assert all(cue.accessibleName() == cue.toolTip() for cue in training_cues)
-                base_tips = [cue.toolTip() for cue in training_cues]
-
-                # Queue mode replaces the single-dungeon controls. It gates
-                # starting until at least one valid entry is configured, and
-                # the dedicated row editor stores structured entries in order
-                # (duplicates kept) instead of a flat catalog of labels.
-                panel.queue_checkbox.setChecked(True)
-                app.processEvents()
-                assert task.config[training_queue.TRAINING_QUEUE_ENABLED] is True
-                assert not page.run_button.isEnabled()
-                assert '历练队列' in page.run_button.toolTip()
-                assert not panel.category_combo.isEnabled()
-                assert not panel.dungeon_combo.isEnabled()
-                assert not panel.mode_combo.isEnabled()
-                assert not panel.runs_input.isEnabled()
-                assert panel.multiplier_combo.isEnabled()
-                assert panel.reserve_input.isEnabled()
-                assert panel.queue_button.isEnabled()
-                assert panel.queue_summary.text() == '队列为空，请添加条目。'
-                first_category = training_options.SUPPORTED_CATEGORIES[0]
-                second_category = training_options.SUPPORTED_CATEGORIES[-1]
-                first_entry = {
-                    'category': first_category,
-                    'dungeon': training_options.dungeons_in(first_category)[0],
-                    'rounds': 1,
-                }
-                second_entry = {
-                    'category': second_category,
-                    'dungeon': training_options.dungeons_in(second_category)[0],
-                    'rounds': 3,
-                }
-                first_item = training_queue.QueueItem(**first_entry)
-                second_item = training_queue.QueueItem(**second_entry)
-                queue_dialogs = []
-
-                class FakeQueueDialog:
-                    def __init__(self, parent=None, *, items=(), invalid=False, policy=None):
-                        self.items_in = list(items)
-                        self.parent = parent
-                        self.invalid = invalid
-                        self.policy = policy
-                        queue_dialogs.append(self)
-
-                    def exec(self):
-                        return 1
-
-                    def items(self):
-                        return [first_item, second_item, first_item]
-
-                with patch('src.daily_training_panel.TrainingQueueDialog', FakeQueueDialog):
-                    panel.queue_button.click()
-                    app.processEvents()
-                assert queue_dialogs[-1].invalid is False
-                assert queue_dialogs[-1].items_in == []
-                assert task.config[training_queue.TRAINING_QUEUE] == [
-                    first_entry, second_entry, first_entry]
-                assert panel.queue_summary.text() == (
-                    f'1. {first_item.label}\n'
-                    f'2. {second_item.label}\n'
-                    f'3. {first_item.label}\n'
-                    '预计精力 300（5 场；按每条都完成计划场数估算，实际以回执为准，不是上限）'
-                )
-                assert page.run_button.isEnabled()
-
-                # Corrupt or hand-edited entries are rejected, never guessed.
-                task.config[training_queue.TRAINING_QUEUE] = ['not a valid entry']
-                panel.reload()
-                page._refresh()
-                app.processEvents()
-                assert '无效' in panel.queue_summary.text()
-                assert not page.run_button.isEnabled()
-                # Opening the editor on a corrupt list starts empty and explains
-                # that saving replaces it; it never silently drops the bad rows.
-                with patch('src.daily_training_panel.TrainingQueueDialog', FakeQueueDialog):
-                    panel.queue_button.click()
-                    app.processEvents()
-                assert queue_dialogs[-1].invalid is True
-                assert queue_dialogs[-1].items_in == []
-                assert task.config[training_queue.TRAINING_QUEUE] == [
-                    first_entry, second_entry, first_entry]
-                assert page.run_button.isEnabled()
-                panel._apply_queue_items([first_item, second_item])
-                app.processEvents()
-                assert task.config[training_queue.TRAINING_QUEUE] == [first_entry, second_entry]
-                assert page.run_button.isEnabled()
-
-                panel.queue_checkbox.setChecked(False)
-                app.processEvents()
-                assert task.config[training_queue.TRAINING_QUEUE_ENABLED] is False
-                assert panel.queue_summary.text().startswith('未启用。已配置：')
-                assert panel.category_combo.isEnabled()
-                assert panel.dungeon_combo.isEnabled()
-                assert panel.mode_combo.isEnabled()
-                assert panel.runs_input.isEnabled()
-                assert page.run_button.isEnabled()
-                panel._apply_queue_items([])
-                app.processEvents()
-                assert task.config[training_queue.TRAINING_QUEUE] == []
-
-                # Read-only preview gates the real run but keeps the training
-                # choices untouched for the next non-preview run.
-                page.read_only_checkbox.click()
-                app.processEvents()
-                assert task.config['Read Only (No Claim)'] is True
-                assert page.run_button.isEnabled()
-                assert '也不执行历练' in page.run_button.toolTip()
-                page.read_only_checkbox.click()
-                app.processEvents()
-                assert task.config['Read Only (No Claim)'] is False
-                # Fixed odd/even targets are both valid with 2x: one doubled
-                # claim is still one battle and one completed run.
-                assert page.run_button.isEnabled()
-                assert '偶数' not in page.run_button.toolTip()
-                panel.runs_input.setValue(1)
-                app.processEvents()
-                assert task.config['Training Runs'] == 1
-                assert page.run_button.isEnabled()
-                assert '偶数' not in panel.note.text()
-
-                # Run/Stop use the framework drivers; busy state locks the plan.
-                started = []
-                stopped = []
-                def fake_start(target, parent):
-                    started.append((target, parent))
-                    task.enabled = True
-                def fake_stop(target):
-                    stopped.append(target)
-                    task.enabled = False
-                    task.running = False
-                    task.info = {}
-                def visible_texts():
-                    from ok.ui.qt.kit import Label
-                    return [label.text() for label in page.findChildren(Label) if label.isVisible()]
-                with patch.object(page_module, 'start_task', side_effect=fake_start), \
-                        patch.object(page_module, 'stop_task', side_effect=fake_stop):
-                    page.run_button.click()
-                    app.processEvents()
-                    assert started == [(task, page)]
-                    assert not page.run_button.isEnabled() and page.stop_button.isEnabled()
-                    assert not page._plan.rows['roam'].switch.isEnabled()
-                    assert page._plan.rows['estate'].handle.isEnabled() is False
-                    assert not page.select_all_checkbox.isEnabled()
-                    assert not page.reset_button.isEnabled()
-                    assert not panel.category_combo.isEnabled()
-                    assert not panel.dungeon_combo.isEnabled()
-                    assert not panel.mode_combo.isEnabled()
-                    assert not panel.runs_input.isEnabled()
-                    assert not panel.multiplier_combo.isEnabled()
-                    assert not panel.timeout_input.isEnabled()
-                    assert not page.read_only_checkbox.isEnabled()
-                    assert not page.close_game_checkbox.isEnabled()
-                    assert all(
-                        base in cue.toolTip() and '任务运行时计划已锁定' in cue.toolTip()
-                        for cue, base in zip(training_cues, base_tips)
-                    )
-                    # A queued/running plan cannot be modified through stale controls.
-                    before = dict(task.config)
-                    page._plan.rows['roam'].switch.click()
-                    panel._on_mode_changed(0)
-                    panel._on_runs_changed(9)
-                    page.read_only_checkbox.click()
-                    page.close_game_checkbox.click()
-                    assert task.config == before
-
-                    task.enabled = True
-                    task.running = True
-                    task.info = {'daily_plan_current': 'roam'}
-                    page._refresh()
-                    assert not any(text in visible_texts() for text in (
-                        '运行中', '正在执行：城中漫游奖励', '已完成', '待执行', '排队中',
-                    ))
-                    assert page.run_button.isVisible() and page.stop_button.isVisible()
-                    assert page._plan.rows['roam'].switch.isEnabled() is False
-                    assert page.reset_button.isEnabled() is False
-                    page.stop_button.click()
-                    app.processEvents()
-                    assert stopped == [task]
-                    assert task.enabled is False
-                    assert page.run_button.isEnabled() and not page.stop_button.isEnabled()
-                    assert page._plan.rows['roam'].switch.isEnabled()
-                    assert panel.category_combo.isEnabled()
-                    assert panel.runs_input.isEnabled()
-                    assert page.read_only_checkbox.isEnabled()
-                    assert page.close_game_checkbox.isEnabled()
-                    assert page.reset_button.isVisible()
-                    assert [cue.toolTip() for cue in training_cues] == base_tips
-
-                # Another exclusive task blocks starting but not plan editing.
-                executor.exclusive_owner = 'AnotherTask'
-                page._refresh()
-                assert not page.run_button.isEnabled()
-                assert '另一个独占任务' in page.run_button.toolTip()
-                assert page._plan.rows['roam'].switch.isEnabled()
-                executor.exclusive_owner = None
-                task.enabled = True
-                task.paused = True
-                page._refresh()
-                assert page.run_button.isEnabled() and page.run_button.text() == '继续'
-                assert not page._plan.rows['roam'].switch.isEnabled()
-                print('DAILY_TASKS_PAGE_OK')
             finally:
                 page.dispose()
-                page.close()
-                app.processEvents()
-            '''
-        out = self._run_script(script)
-        self.assertIn("DAILY_TASKS_PAGE_OK", out)
+        '''
+        self._run_script(script)
 
-    def test_page_english_copy_without_status_or_rule_details(self):
+    def test_queue_page_shows_only_canonical_results_badges_and_hover_reasons(self):
         script = r'''
+            from types import SimpleNamespace
+            from PySide6.QtWidgets import QApplication
+            from ok import og
+            from ok.ui.qt.common.config import Language, cfg
+            app = QApplication.instance() or QApplication([])
+            cfg.language = Language.CHINESE_SIMPLIFIED
+            from ok.ui.qt.kit.theme import theme, Theme
+            theme.set_theme(Theme.LIGHT)
+            theme.install(app)
+            from src import daily_queue
+            from src.daily_plan import step_reason_key, step_state_key
+            from src.daily_tasks_page import DailyTasksPage, _default_display_config
+            defaults = dict(_default_display_config())
+            defaults.update({
+                'Read Only (No Claim)': True,
+                daily_queue.QUEUE_VERSION_KEY: daily_queue.QUEUE_VERSION,
+                daily_queue.QUEUE_KEY: [
+                    daily_queue.builtin_row('estate', True),
+                    daily_queue.builtin_row('mail', True),
+                    daily_queue.builtin_row('roam', False),
+                    daily_queue.task_row('AutoCoffeeTask', True),
+                ],
+            })
+            task = SimpleNamespace(
+                config=dict(defaults), default_config=dict(defaults), info={},
+                enabled=False, running=False, paused=False,
+            )
+            task.info = {
+                step_state_key('estate'): 'completed',
+                step_reason_key('estate'): '地产收益已核对',
+                'estate': 'failed',
+                step_state_key('mail'): 'failed',
+                step_reason_key('mail'): '未能确认邮件领取',
+                step_state_key('task:AutoCoffeeTask'): 'completed',
+                step_reason_key('task:AutoCoffeeTask'): '咖啡工序完成，已正常离开报告页',
+                'Daily Plan State: missing': 'completed',
+            }
+            executor = SimpleNamespace(get_task_by_class=lambda cls: task, exclusive_owner=None)
+            og.executor = executor
+            page = DailyTasksPage()
+            page.executor = executor
+            page.show()
+            app.processEvents()
+            try:
+                rows = {row['key']: row for row in page._rows}
+                assert list(rows) == [
+                    'builtin:estate', 'builtin:mail', 'builtin:roam', 'task:AutoCoffeeTask',
+                ]
+                estate = page._row_widgets['builtin:estate']
+                mail = page._row_widgets['builtin:mail']
+                roam = page._row_widgets['builtin:roam']
+                coffee = page._row_widgets['task:AutoCoffeeTask']
+                assert estate.result_label.isVisible()
+                assert mail.result_label.isVisible()
+                assert coffee.result_label.isVisible()
+                assert not roam.result_label.isVisible()
+                assert '地产收益已核对' in estate.result_label.toolTip()
+                assert '未能确认邮件领取' in mail.result_label.toolTip()
+                assert '咖啡工序完成' in coffee.result_label.toolTip()
+                assert mail.result_label.text() != estate.result_label.text()
+                assert estate.result_label.text() == coffee.result_label.text()
+                assert coffee.title_label.text() == '咖啡工坊'
+                assert page._row_progress(task.info, rows['builtin:estate']) == ('completed', '地产收益已核对')
+                assert page._row_progress(task.info, rows['builtin:roam']) == ('', '')
+                assert page._row_progress(task.info, rows['task:AutoCoffeeTask']) == (
+                    'completed', '咖啡工序完成，已正常离开报告页')
+                # Re-rendering the same result must be a no-op; changed reason updates in place.
+                before = estate.result_label.toolTip()
+                page._refresh()
+                assert estate.result_label.toolTip() == before
+                task.info[step_reason_key('estate')] = '第二轮地产核对完成'
+                page._refresh()
+                assert '第二轮地产核对完成' in estate.result_label.toolTip()
+                assert estate.result_label.isVisible()
+            finally:
+                page.dispose()
+        '''
+        self._run_script(script)
+
+    def test_queue_page_english_copy_and_live_switch_gating(self):
+        script = r'''
+            from types import SimpleNamespace
             from PySide6.QtWidgets import QApplication
             from ok import og
             from ok.ui.qt.common.config import Language, cfg
             app = QApplication.instance() or QApplication([])
             cfg.language = Language.ENGLISH
             from ok.ui.qt.kit.theme import theme, Theme
-            theme.set_theme(Theme.DARK)
+            theme.set_theme(Theme.LIGHT)
             theme.install(app)
-            from src.daily_tasks_page import DailyTasksPage
-            og.executor = None
+            from src import daily_queue
+            from src.daily_plan import DAILY_STEPS
+            from src.daily_tasks_page import DailyTasksPage, _default_display_config
+            defaults = dict(_default_display_config())
+            defaults.update({'Read Only (No Claim)': False})
+            task = SimpleNamespace(
+                config=dict(defaults), default_config=dict(defaults), info={},
+                enabled=False, running=False, paused=False,
+            )
+            executor = SimpleNamespace(get_task_by_class=lambda cls: task, exclusive_owner=None)
+            og.executor = executor
             page = DailyTasksPage()
-            page.executor = None
-            page.resize(1000, 900)
-            page.show()
-            app.processEvents()
+            page.executor = executor
             try:
                 assert page.detail_title.text() == 'Daily Tasks'
-                assert page._plan.count_label.text() == '4 of 9 on'
-                assert page._plan.rows['estate'].title == 'City Estate income'
-                assert page.close_game_checkbox.text() == 'Close the game after all daily steps finish'
-                assert not page.close_game_checkbox.isChecked()
-                assert not page.close_game_checkbox.isEnabled()
-                from ok.ui.qt.kit import Label
-                visible_detail = ' '.join(
-                    label.text() for label in page.detail_card.findChildren(Label)
-                    if label.isVisible()
-                )
-                for hidden_term in (
-                    'Current state', 'Execution order', 'Run options', 'Safety rules',
-                    'Run information', 'Waiting for the task list', 'Read-only mode',
-                    'Not run yet', 'Will run', 'Restore default daily plan',
-                ):
-                    assert hidden_term not in visible_detail, hidden_term
-                for removed in (
-                    'tabs', 'pages', 'detail_fields', 'info_table', 'info_tab',
-                    'settings_scroll', 'header_run_button', 'status_label',
-                    'state_pill', 'state_detail',
-                ):
-                    assert not hasattr(page, removed), removed
-                assert not page.run_button.isEnabled() and not page.stop_button.isEnabled()
-                assert not page.reset_button.isEnabled()
-                assert not page.grab().isNull()
-                print('DAILY_TASKS_PAGE_EN_OK')
-            finally:
-                page.dispose()
-                page.close()
+                assert page.run_button.text() == 'Start'
+                assert 'City Estate' not in page.detail_description.text()
+                assert page.count_label.text() == '4 of 9 on'
+                combo_texts = [page.add_combo.itemText(i) for i in range(page.add_combo.count())]
+                assert combo_texts == ['Choose a step or task to add…', 'Coffee Workshop', 'Auto Training', 'City Estate Income'], combo_texts
+                page._row_widgets['builtin:training'].switch.click()
                 app.processEvents()
-            '''
-        out = self._run_script(script)
-        self.assertIn("DAILY_TASKS_PAGE_EN_OK", out)
-
-    def test_hidden_manual_entry_stays_addressable_and_runs_from_dedicated_page(self):
-        script = r'''
-            from types import SimpleNamespace
-            from unittest.mock import Mock
-            from PySide6.QtWidgets import QApplication
-            from ok import og
-            from ok.ui.qt.common.config import Language, cfg
-            from ok.task.TaskExecutor import TaskExecutor
-            from ok.ui.qt.tasks.tasks_page import visible_tasks
-
-            app = QApplication.instance() or QApplication([])
-            cfg.language = Language.CHINESE_SIMPLIFIED
-            from src.tasks.AutoDailyTask import AutoDailyTask
-            from src.daily_tasks_page import DailyTasksPage
-
-            task = AutoDailyTask(Mock(), None)
-            task.config = dict(task.default_config)
-            task.first_run_alert = None
-            other = SimpleNamespace(visible=True)
-            executor = TaskExecutor.__new__(TaskExecutor)
-            executor.onetime_tasks = [task, other]
-            executor.trigger_tasks = []
-            executor._exclusive_owner = None
-
-            # The task stays in the executor for lookup and scheduling, but its
-            # manual card is removed from the visible task list.
-            assert task.visible is False
-            assert visible_tasks(executor) == ([other], [])
-            assert executor.get_task_by_class(AutoDailyTask) is task
-
-            started = []
-            previous_executor, previous_app = og.executor, getattr(og, 'app', None)
-            og.executor = executor
-            og.app = SimpleNamespace(
-                start_controller=SimpleNamespace(start=started.append)
-            )
-            page = DailyTasksPage()
-            page.resize(1000, 850)
-            page.show()
-            try:
+                assert task.config[DAILY_STEPS[0].config_key] is True
+                assert not page.run_button.isEnabled()
+                assert 'no dungeon is ready' in page.run_button.toolTip()
+                page._row_widgets['builtin:training'].switch.click()
                 app.processEvents()
-                assert page._task is task
-                assert page.detail_title.text() == '日常任务'
                 assert page.run_button.isEnabled()
-                page.run_button.click()
-                app.processEvents()
-                assert started == [task]
-                print('HIDDEN_DAILY_PAGE_RUN_OK')
+                task.running = True
+                page._refresh()
+                assert page.run_button.text() == 'Start'
+                assert not page.run_button.isEnabled()
+                assert page.stop_button.isEnabled()
+                assert not page._row_widgets['builtin:estate'].switch.isEnabled()
+                assert not page.add_combo.isEnabled()
+                task.running = False
+                task.paused = True
+                page._refresh()
+                assert page.run_button.text() == 'Resume'
+                assert page.run_button.isEnabled()
             finally:
                 page.dispose()
-                page.close()
-                og.executor, og.app = previous_executor, previous_app
-                app.processEvents()
-            '''
-        out = self._run_script(script)
-        self.assertIn("HIDDEN_DAILY_PAGE_RUN_OK", out)
-
-    def test_step_results_show_compact_badges_with_hover_reasons(self):
-        script = r'''
-            from types import SimpleNamespace
-            from unittest.mock import Mock
-            from PySide6.QtWidgets import QApplication
-            from ok import og
-            from ok.ui.qt.common.config import Language, cfg
-            from ok.task.TaskExecutor import TaskExecutor
-
-            app = QApplication.instance() or QApplication([])
-            cfg.language = Language.CHINESE_SIMPLIFIED
-            from src.daily_plan import step_reason_key, step_state_key
-            from src.daily_tasks_page import DailyTasksPage
-            from src.tasks.AutoDailyTask import AutoDailyTask
-
-            task = AutoDailyTask(Mock(), None)
-            task.config = dict(task.default_config)
-            task.first_run_alert = None
-            task.info = {}
-            executor = TaskExecutor.__new__(TaskExecutor)
-            executor.onetime_tasks = [task]
-            executor.trigger_tasks = []
-            executor._exclusive_owner = None
-            previous_executor, previous_app = og.executor, getattr(og, 'app', None)
-            og.executor = executor
-            og.app = SimpleNamespace(start_controller=SimpleNamespace(start=lambda task: None))
-            page = DailyTasksPage()
-            page.resize(1000, 850)
-            page.show()
-            try:
-                app.processEvents()
-                plan = page._plan
-                rows = plan.rows
-                assert all(row.result_label.isHidden() for row in rows.values())
-
-                task.info[step_state_key('estate')] = 'completed'
-                task.info[step_state_key('roam')] = 'failed'
-                task.info[step_reason_key('roam')] = '漫游行令 reward state was not confirmed.'
-                page._refresh()
-                app.processEvents()
-                estate, roam = rows['estate'], rows['roam']
-                assert not estate.result_label.isHidden()
-                assert estate.result_label.text() == '✓'
-                assert '已完成' in estate.toolTip()
-                assert not roam.result_label.isHidden()
-                assert roam.result_label.text() == '✗'
-                assert '失败原因：漫游行令 reward state was not confirmed.' in roam.toolTip()
-                assert roam.result_label.toolTip() == roam.toolTip()
-                # Reorder grips and step checkboxes stay silent, and no
-                # clickable row ever opens the interactive hover card.
-                from PySide6.QtCore import QCoreApplication, QEvent, QPoint
-                from PySide6.QtGui import QCursor
-                from src.hover_help import install_hover_help
-                hover = install_hover_help()
-                hover.show_delay_ms = 0
-                hover.dismiss()
-                for control in (estate.handle, estate.switch, roam.handle, roam.switch):
-                    assert control.toolTip() == ''
-                    # Put the pointer on the control: Qt also delivers Enter
-                    # to its parent row, which carries the result summary.
-                    QCursor.setPos(control.mapToGlobal(control.rect().center()))
-                    QCoreApplication.sendEvent(control, QEvent(QEvent.Type.Enter))
-                    QCoreApplication.sendEvent(control.parentWidget(), QEvent(QEvent.Type.Enter))
-                    app.processEvents()
-                    assert not hover.visible, (
-                        f'{type(control).__name__} opened {hover._target!r}: {hover.text!r}'
-                    )
-                    assert hover._pending_target is None
-                # The row keeps its result summary as a native Qt tooltip,
-                # which does not intercept the click, but opens no card.
-                blank = estate.rect().bottomRight() - QPoint(4, 4)
-                QCursor.setPos(estate.mapToGlobal(blank))
-                QCoreApplication.sendEvent(estate, QEvent(QEvent.Type.Enter))
-                QCoreApplication.sendEvent(estate, QEvent(QEvent.Type.ToolTip))
-                app.processEvents()
-                assert not hover.visible and hover._pending_target is None
-                assert estate.toolTip().startswith('城市地产收益\n已完成。')
-                # The marker sits beside the title; the title keeps its name.
-                assert roam.title_label.text() == '城中漫游奖励'
-
-                # A later successful run replaces the old mark and drops its reason.
-                task.info[step_state_key('roam')] = 'completed'
-                task.info[step_reason_key('roam')] = ''
-                page._refresh()
-                assert roam.result_label.text() == '✓'
-                assert '失败原因' not in roam.toolTip()
-
-                # A cleared result leaves no stale mark behind.
-                task.info.clear()
-                page._refresh()
-                assert all(row.result_label.isHidden() for row in rows.values())
-                assert all(row.toolTip() == '' for row in rows.values())
-                print('DAILY_STEP_RESULT_BADGES_OK')
-            finally:
-                page.dispose()
-                page.close()
-                og.executor, og.app = previous_executor, previous_app
-                app.processEvents()
-            '''
-        out = self._run_script(script)
-        self.assertIn("DAILY_STEP_RESULT_BADGES_OK", out)
-
-    def test_idle_refresh_skips_unchanged_widgets_and_training_combo_rebuilds(self):
-        script = r'''
-            from types import SimpleNamespace
-            from unittest.mock import Mock
-            from PySide6.QtWidgets import QApplication
-            from ok import og
-            from ok.ui.qt.common.config import Language, cfg
-            from ok.task.TaskExecutor import TaskExecutor
-
-            app = QApplication.instance() or QApplication([])
-            cfg.language = Language.CHINESE_SIMPLIFIED
-            from src import training_options
-            from src.daily_tasks_page import DailyTasksPage
-            from src.tasks.AutoDailyTask import AutoDailyTask
-
-            task = AutoDailyTask(Mock(), None)
-            task.config = dict(task.default_config)
-            task.first_run_alert = None
-            category = training_options.SUPPORTED_CATEGORIES[0]
-            dungeon = training_options.dungeons_in(category)[0]
-            task.config[training_options.TRAINING_DUNGEON_CATEGORY] = category
-            task.config[category] = dungeon
-            task.config['Run Auto Training'] = True
-
-            executor = TaskExecutor.__new__(TaskExecutor)
-            executor.onetime_tasks = [task]
-            executor.trigger_tasks = []
-            executor._exclusive_owner = None
-            previous_executor, previous_app = og.executor, getattr(og, 'app', None)
-            og.executor = executor
-            og.app = SimpleNamespace(start_controller=SimpleNamespace(start=lambda task: None))
-            page = DailyTasksPage()
-            page.resize(1000, 850)
-            page.show()
-            try:
-                app.processEvents()
-                panel = page.training_panel
-                assert task.config['Training Runs'] != 4
-                # Patch the real widget methods so the assertions cover what
-                # Qt would have been asked to repaint, not an internal cache.
-                clear_mock = Mock(wraps=panel.dungeon_combo.clear)
-                add_mock = Mock(wraps=panel.dungeon_combo.addItems)
-                reload_mock = Mock(wraps=panel.reload)
-                text_mock = Mock(wraps=page.run_button.setText)
-                enable_mock = Mock(wraps=page.run_button.setEnabled)
-                panel.dungeon_combo.clear = clear_mock
-                panel.dungeon_combo.addItems = add_mock
-                panel.reload = reload_mock
-                page.run_button.setText = text_mock
-                page.run_button.setEnabled = enable_mock
-
-                # The page timer and task events both land in _refresh(). An
-                # idle refresh must not repaint widgets or reload the form.
-                page._refresh()
-                page._refresh()
-                assert reload_mock.call_count == 0
-                assert clear_mock.call_count == 0
-                assert add_mock.call_count == 0
-                assert text_mock.call_count == 0
-                assert enable_mock.call_count == 0
-
-                # Editing a training field still commits and reloads the form,
-                # but the unchanged dungeon list is not cleared/rebuilt.
-                panel.runs_input.setValue(4)
-                app.processEvents()
-                assert task.config['Training Runs'] == 4
-                assert reload_mock.call_count == 1
-                assert clear_mock.call_count == 0
-                assert add_mock.call_count == 0
-
-                page._refresh()
-                assert reload_mock.call_count == 1
-                assert clear_mock.call_count == 0
-
-                # A real category change does change the dungeon list, so that
-                # one path must still rebuild the combo.
-                new_category = training_options.SUPPORTED_CATEGORIES[1]
-                index = panel.category_combo.findText(new_category)
-                assert index >= 0
-                panel.category_combo.setCurrentIndex(index)
-                app.processEvents()
-                assert task.config[training_options.TRAINING_DUNGEON_CATEGORY] == new_category
-                assert clear_mock.call_count == 1
-                assert add_mock.call_count == 1
-                print('DAILY_PAGE_DIFF_REFRESH_OK')
-            finally:
-                page.dispose()
-                page.close()
-                og.executor, og.app = previous_executor, previous_app
-                app.processEvents()
-            '''
-        out = self._run_script(script)
-        self.assertIn("DAILY_PAGE_DIFF_REFRESH_OK", out)
-
-
-if __name__ == "__main__":
-    unittest.main()
+        '''
+        self._run_script(script)

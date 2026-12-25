@@ -123,6 +123,8 @@ class TestTaskUiI18n(unittest.TestCase):
                 "检测到登录界面（置信度 0.91），已点击屏幕进入游戏。",
             "Story dialogue subtitle detected (confidence 0.87); sent Space to advance the dialogue.":
                 "检测到剧情对话字幕（置信度 0.87），已发送空格键推进对话。",
+            "Story dialogue advance prompt detected (confidence 0.87); sent Space to advance the dialogue.":
+                "检测到剧情对话推进提示（置信度 0.87），已发送 Space 推进对话。",
         }
         for source, expected in cases.items():
             with self.subTest(source=source):

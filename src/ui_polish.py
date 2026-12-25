@@ -644,29 +644,60 @@ def _task_detail_class():
                 old_settings.setParent(None)
                 old_settings.deleteLater()
             self.task_settings = None
-            super().show_task(task, is_trigger)
-            if self.form is not None:
-                for widget in self.form.config_widgets:
-                    widget.value_changed.connect(self._sync_reset_action)
-                    # Generic ConfigForm rows keep their technical help beside
-                    # the title, revealed only over the help icon.
-                    move_description_to_hover(widget)
-            if task is not None:
-                from src.task_settings_panel import create_task_settings_panel
+            from src.task_settings_panel import create_task_settings_panel
 
-                task_settings = create_task_settings_panel(task, self.form_scroll)
-                if task_settings is not None:
-                    self.task_settings = task_settings
-                    self.form_scroll.setWidget(task_settings)
-                    task_settings.value_changed.connect(self._sync_reset_action)
-                    summary = getattr(task_settings, "summary", "")
-                    if summary:
-                        self.description_label.setText(summary)
-                    # setWidget owns and deletes the old generic ConfigForm.
-                    # Do not leave a dangling reference for the no-task state.
-                    self.form = None
+            task_settings = (
+                create_task_settings_panel(task, self.form_scroll)
+                if task is not None else None
+            )
+            if task_settings is None:
+                super().show_task(task, is_trigger)
+                if self.form is not None:
+                    for widget in self.form.config_widgets:
+                        widget.value_changed.connect(self._sync_reset_action)
+                        # Generic ConfigForm rows keep their technical help beside
+                        # the title, revealed only over the help icon.
+                        move_description_to_hover(widget)
+            else:
+                self._show_compact_task(task, is_trigger, task_settings)
             self._sync_reset_action()
             self.task_icon_tile.set_task(task, is_trigger)
+
+        def _show_compact_task(self, task, is_trigger: bool, task_settings) -> None:
+            """Show a dedicated settings panel without building ConfigForm.
+
+            Generic rows are discarded for these tasks anyway, and their
+            schema-based editors fail on legacy config keys that a compact
+            panel simply does not own. This mirrors TaskDetail.show_task from
+            the pinned ok-script version, minus that throwaway form.
+            """
+            from ok.ui.qt.tasks.tasks_page import _app_tr, display_name
+
+            self.task = task
+            self.is_trigger = is_trigger
+            self._set_has_task(True)
+            self.title_label.setText(display_name(task))
+            description = _app_tr(getattr(task, "description", "") or "")
+            self.description_label.setText(description)
+            self.description_label.setVisible(bool(description))
+            if self.form is not None:
+                self.form.setParent(None)
+                self.form.deleteLater()
+                self.form = None
+            self.task_settings = task_settings
+            self.form_scroll.setWidget(task_settings)
+            task_settings.value_changed.connect(self._sync_reset_action)
+            summary = getattr(task_settings, "summary", "")
+            if summary:
+                self.description_label.setText(summary)
+                self.description_label.setVisible(True)
+            self.instructions_button.setVisible(bool(getattr(task, "instructions", None)))
+            self.edit_button.setVisible(bool(getattr(task, "is_custom", False)))
+            self.more_button.setVisible(bool(getattr(task, "show_create_shortcut", False)))
+            # A running task opens on its live info; otherwise on its settings.
+            self._was_running = self._is_running(task)
+            self._open_tab("info" if self._was_running else "settings")
+            self.refresh()
 
         def _sync_reset_action(self, *_args) -> None:
             task = self.task

@@ -79,6 +79,22 @@ class AutoTrainingTask(AutoDailyTask):
             entry.pop("hidden", None)
             self.config_type[key] = entry
 
+    def on_create(self):
+        # AutoDailyTask.on_create migrates the daily gift plan into this
+        # instance's config. The standalone training task does not own those
+        # keys, and older builds could persist them here after this class had
+        # already narrowed its schema. Generic editors then saw rows with no
+        # default type and failed to build, leaving the settings page empty.
+        # Skip that migration and drop any such leftovers from earlier builds.
+        config = getattr(self, "config", None)
+        if config is None:
+            return
+        for key in [
+            key for key in config
+            if not key.startswith("_") and key not in self.default_config
+        ]:
+            config.pop(key, None)
+
     def validate_config(self, key, value):
         if key in training_options.TRAINING_ENERGY_DEFAULTS:
             return training_options.energy_validation_error(key, value)
