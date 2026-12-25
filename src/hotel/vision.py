@@ -17,11 +17,6 @@ import cv2
 import numpy as np
 
 from src.keybindings import key_for
-from src.hotel.custom_team import (
-    ROSTER_CAPTION_BOX,
-    roster_stage,
-)
-
 HOTEL = "希尔伯特旅馆"
 LAYER = "辉煌岁月层级"
 HOTEL_LEVELS = ("辉煌岁月层级", "窃语与秘辛层级", "摩登时代层级")
@@ -503,7 +498,7 @@ def registration_action(
     mode: str = "lowest",
     offset: int = 1,
     level: str | None = None,
-    team: int = 0,
+    team: int = 1,
 ) -> HotelAction | None:
     """Return the next action on the hotel difficulty registration page."""
     frame = view.frame
@@ -580,10 +575,6 @@ def registration_action(
                 "stop",
                 "当前阵容为空且设置为手动编队，已停止（未入住）。",
             )
-        if team == 5:
-            return HotelAction(
-                "click", "进入自定义编队", REGISTER_BUTTON_CLICK, tier=wanted,
-            )
         if not _recommended_tab_visible(view):
             return HotelAction(
                 "stop",
@@ -597,33 +588,19 @@ def registration_action(
     )
 
 
-def roster_stage_from_view(view: FrameView) -> str:
-    """Classify the custom party page from one full-reference OCR pass."""
-    words = view.locate((0, 0, 1920, 1080), scale=1, threshold=.72)
-    return roster_stage(words, frame=view.frame)
+def custom_party_page(view: FrameView) -> bool:
+    """Recognize the party-editing page that this task no longer operates."""
+    title = view.text((80, 20, 360, 110), scale=1)
+    if "选择角色" not in title:
+        return False
+    note = view.text((600, 760, 1220, 845), scale=1)
+    if any(text not in note for text in ("需上阵", "主控角色", "协战角色")):
+        return False
+    caption = view.text((1539, 953, 1742, 1026), scale=1)
+    return "登记入住" in caption
 
 
-def roster_register_action(view: FrameView, *, tier: str) -> HotelAction | None:
-    """Confirm the completed custom party and press its gold register button."""
-    if not tier or roster_stage_from_view(view) != "complete":
-        return None
-    caption = "".join(word.text for word in view.locate(
-        ROSTER_CAPTION_BOX, scale=1, threshold=.72,
-    ))
-    if "登记入住" not in caption:
-        return None
-    frame = view.frame
-    for wing in REGISTER_BUTTON_WINGS:
-        l, t, r, b = wing
-        patch = frame[t:b, l:r, :3]
-        if (patch.min(axis=2) > 116).mean() < .70 or patch[:, :, 1].mean() < 160:
-            return None
-    return HotelAction(
-        "click", f"登记入住难度{tier}", REGISTER_BUTTON_CLICK, tier=tier,
-    )
-
-
-def recommended_team_action(view: FrameView, *, team: int = 0) -> HotelAction | None:
+def recommended_team_action(view: FrameView, *, team: int = 1) -> HotelAction | None:
     """Choose the configured enabled recommended team, if that list is open."""
     words = [
         word for word in view.locate(RECOMMENDED_ACTIONS, scale=2)
@@ -632,17 +609,14 @@ def recommended_team_action(view: FrameView, *, team: int = 0) -> HotelAction | 
     if not words:
         return None
     ordered = sorted(words, key=lambda item: (item.y, item.x))
-    if team in (1, 2, 3):
-        if len(ordered) < team:
-            return HotelAction(
-                "stop",
-                f"没有符合设置的可用推荐队伍（推荐队伍 {team}），已停止（未入住）。",
-            )
-        word = ordered[team - 1]
-    elif team == 0:
-        word = ordered[0]
-    else:
+    if team not in (1, 2, 3):
         return None
+    if len(ordered) < team:
+        return HotelAction(
+            "stop",
+            f"没有符合设置的可用推荐队伍（推荐队伍 {team}），已停止（未入住）。",
+        )
+    word = ordered[team - 1]
     return HotelAction("click", "应用推荐搭档", word.center)
 
 

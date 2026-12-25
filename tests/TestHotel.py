@@ -628,7 +628,7 @@ class TestHotelVision(unittest.TestCase):
             second,
             third,
         )})
-        self.assertEqual(vision.recommended_team_action(view).point, first.center)
+        self.assertEqual(vision.recommended_team_action(view, team=1).point, first.center)
         self.assertEqual(vision.recommended_team_action(view, team=2).point, second.center)
         self.assertEqual(vision.recommended_team_action(view, team=3).point, third.center)
         missing = StubView(locs={vision.RECOMMENDED_ACTIONS: (first, second)})
@@ -648,21 +648,6 @@ class TestHotelVision(unittest.TestCase):
         self.assertEqual(
             vision.registration_action(ready, mode="lowest", team=4).label,
             "登记入住难度I",
-        )
-
-    def test_custom_team_enters_custom_party_from_empty_party(self):
-        empty = registration_view(
-            selected="I", button="配置阵容", team_empty=True,
-        )
-        action = vision.registration_action(empty, mode="lowest", team=5)
-        self.assertEqual(action.kind, "click")
-        self.assertEqual(action.label, "进入自定义编队")
-        self.assertEqual(action.point, vision.REGISTER_BUTTON_CLICK)
-        self.assertEqual(action.tier, "I")
-        occupied = registration_view(selected="I", button="配置阵容")
-        self.assertEqual(
-            vision.registration_action(occupied, mode="lowest", team=5).kind,
-            "stop",
         )
 
     def test_entry_action_selects_configured_lobby_level(self):
@@ -5382,8 +5367,7 @@ class TestAutoHotelTask(unittest.TestCase):
             "Difficulty": "Lowest",
             "Tier Offset": 1,
             "Level": "Current Level",
-            "Team": "First Available",
-            "Custom Team": [],
+            "Team": "Recommended 1",
             "Final Reward": "Double (x120)",
             "Resume Current Run": True,
         })
@@ -5405,8 +5389,7 @@ class TestAutoHotelTask(unittest.TestCase):
         self.assertEqual(
             task.config_type["Team"]["options"],
             [
-                "First Available", "Recommended 1", "Recommended 2",
-                "Recommended 3", "Manual", "Custom",
+                "Recommended 1", "Recommended 2", "Recommended 3", "Manual",
             ],
         )
         self.assertEqual(
@@ -5429,8 +5412,7 @@ class TestAutoHotelTask(unittest.TestCase):
         ):
             self.assertIsNone(task.validate_config("Level", value))
         for value in (
-                "First Available", "Recommended 1", "Recommended 2",
-                "Recommended 3", "Manual", "Custom",
+                "Recommended 1", "Recommended 2", "Recommended 3", "Manual",
         ):
             self.assertIsNone(task.validate_config("Team", value))
         for value in ("Double (x120)", "Single (x60)", "Decline (Free)"):
@@ -5441,7 +5423,9 @@ class TestAutoHotelTask(unittest.TestCase):
             self.assertIsNotNone(task.validate_config("Tier Offset", value))
         for value in ("Glory", "辉煌岁月层级", "", None):
             self.assertIsNotNone(task.validate_config("Level", value))
-        for value in ("Recommended 0", "Recommended 4", 0, None):
+        for value in (
+            "First Available", "Custom", "Recommended 0", "Recommended 4", 0, None,
+        ):
             self.assertIsNotNone(task.validate_config("Team", value))
         for value in ("Double", "double", 120, None):
             self.assertIsNotNone(task.validate_config("Final Reward", value))
@@ -5465,7 +5449,7 @@ class TestAutoHotelTask(unittest.TestCase):
         session_cls.assert_called_once_with(task)
         engine_cls.assert_called_once_with(
             session_cls.return_value, mode="highest_minus_1", offset=2,
-            level="", team=0, custom_team=(), hit_factory=make_hit, resume=True,
+            level="", team=1, hit_factory=make_hit, resume=True,
             reward="double",
         )
         session_cls.return_value.close.assert_called_once()
@@ -5475,6 +5459,59 @@ class TestAutoHotelTask(unittest.TestCase):
         self.assertEqual(diagnostic.call_args.kwargs["outcome"], "stopped")
         self.assertFalse(diagnostic.call_args.kwargs["result"])
         self.assertEqual(diagnostic.call_args.kwargs["rooms"], [(1, 3)])
+
+    def test_saved_retired_team_choices_migrate_conservatively(self):
+        import json
+        import os
+        from tempfile import TemporaryDirectory
+
+        cases = (
+            ({"Team": "First Available", "Custom Team": ["角色甲", "角色乙"]},
+             "Recommended 1"),
+            ({"Team": "Custom", "Custom Team": ["角色甲", "角色乙", "角色丙", "角色丁"]},
+             "Manual"),
+            ({"Team": "Recommended 2"}, "Recommended 2"),
+            ({}, "Recommended 1"),
+        )
+        for raw, expected in cases:
+            with self.subTest(raw=raw), TemporaryDirectory() as folder:
+                old_cwd = os.getcwd()
+                os.chdir(folder)
+                try:
+                    config_dir = Path("configs")
+                    config_dir.mkdir()
+                    config_file = config_dir / "AutoHotelTask.json"
+                    config_file.write_text(json.dumps(raw), encoding="utf-8")
+                    task = self.make_task()
+                    task.load_config()
+                    saved = json.loads(config_file.read_text(encoding="utf-8"))
+                    self.assertEqual(task.config["Team"], expected)
+                    self.assertNotIn("Custom Team", task.config)
+                    self.assertNotIn("Custom Team", saved)
+                    self.assertEqual(saved["Team"], expected)
+                    # Manual prevents an automatic party change; it never
+                    # authorizes the retired roster picker.
+                    self.assertIsNone(task.validate_config("Team", expected))
+                finally:
+                    os.chdir(old_cwd)
+
+    def test_unrequested_party_roster_page_stops_without_clicking(self):
+        texts = {
+            (80, 20, 360, 110): "选择角色",
+            (600, 760, 1220, 845): "需上阵1名主控角色与3名协战角色",
+            (1539, 953, 1742, 1026): "登记入住",
+        }
+        view = StubView(texts=texts)
+        engine = HotelEngine(FakeSession(), reader=lambda _frame: view)
+        action = engine._roster_page_guard(view)
+        self.assertEqual(action.kind, "stop")
+        self.assertIn("角色选择页", action.label)
+        self.assertIn("未登记入住", action.label)
+        self.assertIsNone(engine._roster_page_guard(StubView()))
+        for retired in (0, 5, "1"):
+            with self.subTest(team=retired):
+                with self.assertRaises(ValueError):
+                    HotelEngine(FakeSession(), team=retired)
 
     def test_run_maps_level_fixed_difficulty_and_recommended_team(self):
         from src.activity_nav import make_hit
@@ -5495,7 +5532,7 @@ class TestAutoHotelTask(unittest.TestCase):
             self.assertFalse(task.run())
         engine_cls.assert_called_once_with(
             session_cls.return_value, mode="III", offset=1,
-            level=HOTEL_LEVELS[1], team=2, custom_team=(), hit_factory=make_hit, resume=True,
+            level=HOTEL_LEVELS[1], team=2, hit_factory=make_hit, resume=True,
             reward="double",
         )
 
@@ -5513,7 +5550,7 @@ class TestAutoHotelTask(unittest.TestCase):
             self.assertTrue(task.run())
         engine_cls.assert_called_once_with(
             session_cls.return_value, mode="lowest", offset=1,
-            level="", team=0, custom_team=(), hit_factory=make_hit, resume=True,
+            level="", team=1, hit_factory=make_hit, resume=True,
             reward="single",
         )
         self.assertEqual(diagnostic.call_args.kwargs["reward"], "single")
@@ -5522,8 +5559,8 @@ class TestAutoHotelTask(unittest.TestCase):
         cases = (
             ("Level", "Glory", "Level must be Current Level, Glory Years, "
              "Whispers and Secrets, or Modern Times."),
-            ("Team", "Recommended 4", "Team must be First Available, "
-             "Recommended 1, Recommended 2, Recommended 3, Manual, or Custom."),
+            ("Team", "Recommended 4", "Team must be Recommended 1, "
+             "Recommended 2, Recommended 3, or Manual."),
             ("Final Reward", "Double", "Final Reward must be Double (x120), "
              "Single (x60), or Decline (Free)."),
         )

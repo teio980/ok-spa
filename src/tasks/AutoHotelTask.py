@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from ok import Logger
+from ok.util.config import read_json_file
 
 from src.activity_nav import make_hit
 from src.diagnostic_log import record_diagnostic
@@ -33,12 +34,10 @@ _LEVEL_MODES = {
     "Modern Times": HOTEL_LEVELS[2],
 }
 _TEAM_MODES = {
-    "First Available": 0,
     "Recommended 1": 1,
     "Recommended 2": 2,
     "Recommended 3": 3,
     "Manual": 4,
-    "Custom": 5,
 }
 _REWARD_MODES = {
     "Double (x120)": "double",
@@ -76,8 +75,7 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             "Difficulty": "Lowest",
             "Tier Offset": 1,
             "Level": "Current Level",
-            "Team": "First Available",
-            "Custom Team": [],
+            "Team": "Recommended 1",
             "Final Reward": "Double (x120)",
             "Resume Current Run": True,
         })
@@ -101,24 +99,9 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             "Team": (
                 "What to do when all four party slots are empty. The game builds "
                 "its recommended party rows from the characters currently available "
-                "to the player; they are not fixed presets. First Available applies "
-                "the first enabled recommendation. Recommended 1-3 apply the 1st, "
-                "2nd or 3rd enabled row. Manual stops and asks you to set the party "
-                "yourself. Custom enters the empty party's 自定义编队 page and picks "
-                "the four names in Custom Team in order. Existing party members are "
-                "never replaced."
-            ),
-            "Custom Team": (
-                "Used when Team is Custom. Enter partner full names in selection "
-                "order, separated by commas, Chinese commas or spaces. Text is "
-                "saved automatically as you type, and 1 to 4 distinct non-empty "
-                "names may be kept while editing. Starting a custom run requires "
-                "exactly 4: the first is the main character and the next three are "
-                "supports. Names are matched against the visible custom-party "
-                "roster at run time; there is no fixed accepted-name list. An "
-                "invalid entry is marked as not saved without clearing the text, "
-                "and a requested name missing from the visible grid stops before "
-                "any character is picked."
+                "to the player; they are not fixed presets. Recommended 1-3 apply "
+                "the 1st, 2nd or 3rd enabled row. Manual stops and asks you to set "
+                "the party yourself. Existing party members are never replaced."
             ),
             "Final Reward": (
                 "Final lodging reward to claim after clearing the last room: "
@@ -150,6 +133,29 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             },
         })
 
+    def load_config(self):
+        """Migrate retired team choices without enabling automatic party setup."""
+        from ok import BaseTask
+
+        raw = read_json_file(f"configs/{self.__class__.__name__}.json")
+        BaseTask.load_config(self)
+        if not isinstance(raw, dict):
+            return
+        # The retired party picker stored its ordered names separately.  They
+        # are intentionally not migrated: a custom party now has to be set by
+        # the player, and keeping orphaned names in the live config could make
+        # a later reload look as if that setup still applied.
+        self.config.pop("Custom Team", None)
+        saved = raw.get("Team")
+        if saved == "First Available":
+            target = "Recommended 1"
+        elif saved == "Custom":
+            target = "Manual"
+        else:
+            return
+        if self.config.get("Team") != target:
+            self.config["Team"] = target
+
     def validate_config(self, key, value):
         if key == "Difficulty":
             if value not in _DIFFICULTY_MODES:
@@ -169,21 +175,9 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
         elif key == "Team":
             if value not in _TEAM_MODES:
                 return (
-                    "Team must be First Available, Recommended 1, "
-                    "Recommended 2, Recommended 3, Manual, or Custom."
+                    "Team must be Recommended 1, Recommended 2, "
+                    "Recommended 3, or Manual."
                 )
-        elif key == "Custom Team":
-            if not isinstance(value, (list, tuple)):
-                return "Custom Team must be a list of partner names."
-            if len(value) > 4:
-                return (
-                    "Custom Team must list at most four partners: one main "
-                    "character and up to three supports."
-                )
-            if any(not isinstance(name, str) or not name.strip() for name in value):
-                return "Custom Team names must be non-empty text."
-            if len(set(value)) != len(value):
-                return "Custom Team must not contain duplicate partners."
         elif key == "Final Reward":
             if value not in _REWARD_MODES:
                 return (
@@ -199,8 +193,7 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
         difficulty = self.config.get("Difficulty", "Lowest")
         offset = self.config.get("Tier Offset", 1)
         level_choice = self.config.get("Level", "Current Level")
-        team_choice = self.config.get("Team", "First Available")
-        custom_team = self.config.get("Custom Team", [])
+        team_choice = self.config.get("Team", "Recommended 1")
         reward_choice = self.config.get("Final Reward", "Double (x120)")
         resume = self.config.get("Resume Current Run", True)
         error = None
@@ -209,19 +202,12 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             ("Tier Offset", offset),
             ("Level", level_choice),
             ("Team", team_choice),
-            ("Custom Team", custom_team),
             ("Final Reward", reward_choice),
             ("Resume Current Run", resume),
         ):
             error = self.validate_config(key, value)
             if error is not None:
                 break
-        if (error is None and team_choice == "Custom"
-                and isinstance(custom_team, (list, tuple)) and len(custom_team) != 4):
-            error = (
-                "Custom Team must list exactly four partners when Team is Custom: "
-                "one main character and three supports."
-            )
         if error:
             self.info_set("Task Result", error)
             self.log_warning(error, notify=True)
@@ -231,17 +217,11 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
         mode = _DIFFICULTY_MODES[difficulty]
         level = _LEVEL_MODES[level_choice]
         team = _TEAM_MODES[team_choice]
-        custom_names = (
-            tuple(custom_team)
-            if team == 5 and isinstance(custom_team, (list, tuple))
-            else ()
-        )
         reward = _REWARD_MODES[reward_choice]
         session = HotelSession(self)
         try:
             result = HotelEngine(
                 session, mode=mode, offset=offset, level=level, team=team,
-                custom_team=custom_names,
                 hit_factory=make_hit, resume=resume, reward=reward,
             ).run()
         except Exception as exc:
@@ -257,7 +237,6 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             record_diagnostic(
                 self, "task_outcome", outcome="unexpected_error", result=False,
                 mode=mode, offset=offset, level=level, team=team,
-                custom_team=list(custom_names),
                 resume=resume, reward=reward,
                 error_type=type(exc).__name__, error=str(exc),
             )
@@ -277,7 +256,6 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             record_diagnostic(
                 self, "task_outcome", outcome="finished", result=True,
                 mode=mode, offset=offset, level=level, team=team,
-                custom_team=list(custom_names),
                 resume=resume, reward=reward,
                 rooms=list(result.rooms), actions=result.actions,
             )
@@ -286,7 +264,6 @@ class AutoHotelTask(ForegroundGuard, MyBaseTask):
             record_diagnostic(
                 self, "task_outcome", outcome="stopped", result=False,
                 mode=mode, offset=offset, level=level, team=team,
-                custom_team=list(custom_names),
                 resume=resume, reward=reward,
                 rooms=list(result.rooms), actions=result.actions,
             )
