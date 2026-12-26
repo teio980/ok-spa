@@ -140,6 +140,10 @@ ROOM_START_HINT = (72, 287, 510, 328)
 # door; template 41 has the battle icon around y=90 and its label around y=124.
 # Keep the search area above the old 140px line so those doors are not missed.
 DOOR_SEARCH = (320, 40, 1880, 500)
+# Camera pitch moves every floating label up or down: right after re-entering a
+# room the supply shop's label sat at y=442.  Accept whatever the search area
+# reads; the central F prompts only start below it (y=510).
+DOOR_LABEL_BOTTOM = DOOR_SEARCH[3]
 DOOR_SEARCH_NARROW = (350, 40, 1550, 500)
 # Far-away door labels shrink to about 20x12 pixels (template 61).  The OCR
 # detector skips them when the whole search area is downscaled at once, but
@@ -777,7 +781,8 @@ def _door_groups(
             if not (DOOR_LABEL_MIN_WIDTH <= word.width <= 130
                     and DOOR_LABEL_MIN_HEIGHT <= word.height <= 60):
                 continue
-            if not (400 <= x <= 1780 and 60 <= word.y <= 440):
+            if not (400 <= x <= 1780 and 60 <= word.y
+                    and word.y + word.height <= DOOR_LABEL_BOTTOM):
                 continue
             if not any(
                 abs(x - ux) <= 12 and abs(y - uy) <= 15
@@ -1205,7 +1210,8 @@ def hourglass_target(view: FrameView) -> tuple[int, int] | None:
                 and 10 <= word.height <= HOURGLASS_LABEL_MAX_HEIGHT):
             continue
         if not (400 <= x <= 1780
-                and HOURGLASS_LABEL_Y_MIN <= word.y <= 440):
+                and HOURGLASS_LABEL_Y_MIN <= word.y
+                and word.y + word.height <= DOOR_LABEL_BOTTOM):
             continue
         candidates.append((x, y))
     if not candidates:

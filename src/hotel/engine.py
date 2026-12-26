@@ -18,6 +18,7 @@ from src.battle_vision import find_combat_hud
 from src.camera_control import turn_view
 from src.hotel.combat import HotelCombat
 from src.hotel import vision
+from src.hotel.sweep import SweepTracker
 from src.hotel.vision import (
     FrameView,
     HotelAction,
@@ -63,10 +64,18 @@ MAX_REGISTER_CLICKS = 3
 # 「终止并结算」 ends the failed run; the engine then registers a fresh run.
 MAX_COMBAT_RETRIES = 3
 RETRY_CONFIRM_TIMEOUT_SECONDS = 20.0
-# When blind turn-sweeps find no pathable target for this long, press Esc,
-# choose 「保留进度」 on the pause menu and 「续订客房」 on the difficulty page
-# to re-enter the same run before searching the room again.
-SEARCH_RECOVERY_TIMEOUT_SECONDS = 30.0
+# When a blind sweep has covered a full circle without a pathable target, press
+# Esc, choose 「保留进度」 on the pause menu and 「续订客房」 on the difficulty page
+# to re-enter the same run before searching the room again.  ``SweepTracker``
+# reads the circle from the picture; this timeout only bounds a sweep whose
+# picture cannot be followed (dark frames, or the user keeps moving the mouse).
+SEARCH_RECOVERY_TIMEOUT_SECONDS = 180.0
+# Reading door labels takes seconds, a turn does not: turn on until the view
+# moved this far (reference pixels) before looking again.  Every direction
+# still passes the 1560 px wide door search area about three times.
+SWEEP_LOOK_PIXELS = 480
+SWEEP_MAX_TURNS_PER_LOOK = 8
+SWEEP_RETRY_SECONDS = 0.15
 RECOVERY_ESC_LABEL = "搜索超时：按Esc保留进度"
 RECOVERY_ESC_RETRY_SECONDS = 2.0
 MAX_RECOVERY_ESC_PRESSES = 3
@@ -287,6 +296,8 @@ class HotelEngine:
         self._register_clicks = 0
         self._search_since = None
         self._search_room = None
+        self._sweep = None
+        self._shop_lap_room = None
         self._search_recoveries = 0
         self._recovery_active = False
         self._recovery_started_at = None
@@ -448,6 +459,7 @@ class HotelEngine:
         self._shop_exits = 0
         self._shop_visited_room = None
         self._shop_visited_at = None
+        self._shop_lap_room = None
         self._shop_seen_room = None
         self._shop_seen_at = None
         self._settlement_pressed_at = None
@@ -473,13 +485,72 @@ class HotelEngine:
         if self._search_since is None or self._search_room != room:
             self._search_since = now
             self._search_room = room
+            self._sweep = None
+        if self._sweep is not None and self._sweep.complete:
+            return self._begin_recovery(
+                now,
+                f"在房间 {room[0]}/{room[1]} 已转满一圈仍未找到可寻路目标",
+            )
         if now - self._search_since >= SEARCH_RECOVERY_TIMEOUT_SECONDS:
             return self._begin_recovery(
                 now,
-                f"在房间 {room[0]}/{room[1]} 转圈寻找可寻路目标超过 "
-                f"{SEARCH_RECOVERY_TIMEOUT_SECONDS:g} 秒",
+                f"在房间 {room[0]}/{room[1]} 超过 "
+                f"{SEARCH_RECOVERY_TIMEOUT_SECONDS:g} 秒仍无法确认转满一圈",
             )
         return HotelAction("turn", label, key=SEEK_TURN)
+
+    def _sweep_unfinished(self, room: tuple[int, int], now: float) -> bool:
+        """Whether a sweep that the picture can follow still has a way to go.
+
+        The other no-target timers wait for it.  They stay in charge whenever
+        no blind sweep is running or its frames cannot be matched.
+        """
+        return (
+            self._sweep is not None
+            and self._sweep.tracking
+            and not self._sweep.complete
+            and self._search_room == room
+            and self._search_since is not None
+            and now - self._search_since < SEARCH_RECOVERY_TIMEOUT_SECONDS
+        )
+
+    def _sweep_turn(self, direction: str):
+        """Turn on to the next view worth reading, measuring it in the picture."""
+        if self._sweep is None:
+            self._sweep = SweepTracker()
+        sweep = self._sweep
+        # The user may have moved the camera while the labels were being read.
+        sweep.observe(self.session.screen())
+        start = sweep.travel
+        for _ in range(SWEEP_MAX_TURNS_PER_LOOK):
+            step = sweep.step
+            turn_view(
+                self.task, self.session, self.guard, direction,
+                feature="旅馆", step=step,
+            )
+            self.session.sleep(TURN_POLL_SECONDS)
+            linked = sweep.observe(
+                self.session.screen(), turned=step, final=False)
+            if not linked:
+                self.session.sleep(SWEEP_RETRY_SECONDS)
+                linked = sweep.observe(self.session.screen(), turned=step)
+            if (not linked or sweep.complete
+                    or abs(sweep.travel - start) >= SWEEP_LOOK_PIXELS):
+                break
+        room = self._search_room
+        if (
+            sweep.complete
+            and room is not None
+            and self._shop_seen_room == room
+            and self._shop_visited_room != room
+            and self._shop_lap_room != room
+        ):
+            # The circle showed a supply shop but no battle door.  The shop is
+            # a pathable fallback, so go round once more to pick it up again
+            # instead of leaving the room.
+            self._shop_lap_room = room
+            sweep.restart()
+            self._log("已转满一圈未见战斗门，再转一圈寻找补给商店")
 
     def _begin_recovery(self, now: float, reason: str) -> HotelAction:
         if self._search_recoveries >= MAX_SEARCH_RECOVERIES:
@@ -489,6 +560,7 @@ class HotelEngine:
                 "已停止并保留当前画面。",
             )
         self._search_recoveries += 1
+        self._shop_lap_room = None
         self._recovery_active = True
         self._recovery_started_at = now
         self._recovery_reason = reason
@@ -501,6 +573,7 @@ class HotelEngine:
         self._rebook_clicks = 0
         self._search_since = None
         self._search_room = None
+        self._sweep = None
         self._pending = None
         self._log(f"{reason}，按 Esc 选择「保留进度」并「续订客房」重新进入")
         return HotelAction("press", RECOVERY_ESC_LABEL, key="esc")
@@ -579,6 +652,7 @@ class HotelEngine:
         self._rebook_clicks = 0
         self._search_since = None
         self._search_room = None
+        self._sweep = None
         self._pending = None
         final_cleared_room = self._final_cleared_room
         final_stage = self._final_stage
@@ -610,6 +684,7 @@ class HotelEngine:
         self._abandon_clicked_at = None
         self._search_since = None
         self._search_room = None
+        self._sweep = None
         self._pending = None
         self._reset_approach()
         self._log(
@@ -676,6 +751,7 @@ class HotelEngine:
             # steered turn, walk, press or click means a target was found.
             self._search_since = None
             self._search_room = None
+            self._sweep = None
         if kind != "turn":
             # Walking or interacting invalidates a pending camera-gain sample.
             # It must only combine consecutive turns from one observed badge.
@@ -732,10 +808,12 @@ class HotelEngine:
                 self._door_turn_sample_source = None
                 self._door_turn_sample_tainted = True
                 self._door_gain_dirty_samples = 0
-            turn_view(
-                self.task, self.session, self.guard, action.key,
-                feature="旅馆", step=action.step,
-            )
+                self._sweep_turn(action.key)
+            else:
+                turn_view(
+                    self.task, self.session, self.guard, action.key,
+                    feature="旅馆", step=action.step,
+                )
             if action.step is not None and not getattr(self, "_debug_grab", False):
                 self._debug_grab = True
         else:
@@ -1896,6 +1974,7 @@ class HotelEngine:
                 if (
                     now - self._settlement_search_since
                     >= FINAL_TARGET_SEARCH_TIMEOUT_SECONDS
+                    and not self._sweep_unfinished(room, now)
                 ):
                     return self._begin_recovery(
                         now,
@@ -1972,6 +2051,7 @@ class HotelEngine:
                 elif (
                     self._hourglass_since is not None
                     and now - self._hourglass_since >= HOURGLASS_SEARCH_TIMEOUT_SECONDS
+                    and not self._sweep_unfinished(room, now)
                 ):
                     return self._begin_recovery(
                         now,
@@ -2049,6 +2129,7 @@ class HotelEngine:
                 elif (
                     now - self._prompt_missing_since
                     >= ROOM_PROMPT_SEARCH_TIMEOUT_SECONDS
+                    and not self._sweep_unfinished(room, now)
                 ):
                     return self._begin_recovery(
                         now,
@@ -2154,6 +2235,7 @@ class HotelEngine:
                 and self._shop_visited_at is not None
                 and now - self._shop_visited_at
                 >= SHOP_RETURN_SEARCH_TIMEOUT_SECONDS
+                and not self._sweep_unfinished(room, now)
             ):
                 return self._begin_recovery(
                     now,

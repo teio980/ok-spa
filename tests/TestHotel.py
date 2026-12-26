@@ -1194,6 +1194,21 @@ class TestHotelVision(unittest.TestCase):
             vision.door_target(both, allow_supply=False), battle.center,
         )
 
+    def test_labels_lowered_by_the_camera_pitch_are_not_dropped(self):
+        # 真机 3/12 重进房间后的画面：「补给商店」就在正中，OCR 读到 y=442，
+        # 却被旧的 440 上限丢掉，转多少圈都找不到。
+        shop = OcrWord("补给商店", x=828, y=442, width=64, height=22)
+        view = StubView(locs={vision.DOOR_SEARCH: (shop,)})
+        self.assertEqual(vision.door_choices(view), (None, shop.center))
+        battle = OcrWord("战斗", x=840, y=470, width=40, height=22)
+        view = StubView(locs={vision.DOOR_SEARCH: (battle,)})
+        self.assertEqual(vision.door_target(view), battle.center)
+        self.assertEqual(vision.hourglass_target(view), battle.center)
+        # Text reaching the central F prompt area is still not a door.
+        prompt = OcrWord("开启战斗", x=1060, y=490, width=90, height=30)
+        view = StubView(locs={vision.DOOR_SEARCH: (prompt,)})
+        self.assertIsNone(vision.door_target(view))
+
     def test_elite_battle_door_label_is_still_accepted(self):
         elite = OcrWord("精英战斗", x=960, y=300, width=110, height=30)
         view = StubView(locs={vision.DOOR_SEARCH: (elite,)})
