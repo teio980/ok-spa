@@ -1272,6 +1272,9 @@ class HotelEngine:
             # a battle door again), but not a move to the next room.
             self._shop_seen_room = None
             self._shop_seen_at = None
+            # The recovery limit is per room: reaching the next room is real
+            # progress, so earlier rooms must not use up its re-entries.
+            self._search_recoveries = 0
         if previous is None:
             # The first confirmed room proves registration completed.  Keep
             # the pre-room click retry timeout from firing after a fight or
