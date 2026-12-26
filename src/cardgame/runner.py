@@ -686,8 +686,8 @@ class CardGameRunner:
     def _wait_markers_gone(self, markers, timeout):
         return self.pilot.wait_markers_gone(markers, timeout)
 
-    def _table_click(self, x, y, markers, timeout):
-        return self.pilot.table_click(x, y, markers, timeout)
+    def _table_click(self, x, y, markers, timeout, *, verify=None):
+        return self.pilot.table_click(x, y, markers, timeout, verify=verify)
 
     def _pilot_hand(self, ls, status):
         return self.pilot.hand(ls, status)
