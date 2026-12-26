@@ -1013,9 +1013,10 @@ msgstr ""
 
 msgid ""
 "Minimum template-matching confidence (0-1) required to accept the clue-"
-"collection screen or the bottom-right search prompt, clue markers, and the "
-"End Observation button."
-msgstr "判定为线索收集界面或右下角寻找线索提示、线索标记及结束观察按钮所需的最低模板匹配置信度（0-1）。"
+"collection screen or the bottom-right search prompt, legacy clue markers, "
+"and the End Observation button. The core bullseye uses its own lower "
+"threshold."
+msgstr "判定为线索收集界面或右下角寻找线索提示、旧版线索外观及结束观察按钮所需的最低模板匹配置信度（0-1）；核心靶心使用单独的较低阈值。"
 
 msgid ""
 "Master switch for the free daily rewards on 城中漫游, 侦探行令 and 阶段计划. Also "

@@ -8,6 +8,7 @@ from ok.core.translation import get_translations
 from ok.feature.FeatureSet import FeatureSet
 
 from src.tasks.AutoCollectCluesTask import (
+    CLUE_CORE_THRESHOLD,
     CLUE_CORE_TEMPLATE,
     CLUE_DECISION_FRAME_TIMEOUT_SECONDS,
     CLUE_INTERFACE_SEARCH_TO_X,
@@ -15,7 +16,6 @@ from src.tasks.AutoCollectCluesTask import (
     CLUE_INTERFACE_SEARCH_X,
     CLUE_INTERFACE_SEARCH_Y,
     CLUE_INTERFACE_TEMPLATE,
-    CLUE_PRIORITY_TEMPLATES,
     CLUE_SEARCH_TEMPLATES,
     CLUE_TEMPLATES,
     END_OBSERVATION_REARM_SECONDS,
@@ -121,11 +121,14 @@ class TestAutoCollectCluesTask(unittest.TestCase):
             side_effect=lambda name, **kwargs: list(candidates_by_template.get(name, []))
         )
 
+    def clue_threshold(self, template, threshold=0.8):
+        return min(threshold, CLUE_CORE_THRESHOLD) if template == CLUE_CORE_TEMPLATE else threshold
+
     def full_frame_calls(self, task, frame, threshold=0.8):
         return [
             call(
                 name,
-                threshold=threshold,
+                threshold=self.clue_threshold(name, threshold),
                 frame=frame,
                 x=0,
                 y=0,
@@ -133,26 +136,13 @@ class TestAutoCollectCluesTask(unittest.TestCase):
                 to_y=1,
                 limit=0,
             )
-            for name in CLUE_PRIORITY_TEMPLATES
+            for name in CLUE_SEARCH_TEMPLATES
         ]
 
     def clue_scan_calls(self, frame, matched_template, threshold=0.8):
-        """核心优先：首次全帧扫描与点击前重定位都在同一个旧模板命中处短路返回。"""
-        ordered = [CLUE_CORE_TEMPLATE, *CLUE_TEMPLATES]
-        first_names = ordered[: ordered.index(matched_template) + 1]
-        return [
-            call(
-                name,
-                threshold=threshold,
-                frame=frame,
-                x=0,
-                y=0,
-                to_x=1,
-                to_y=1,
-                limit=0,
-            )
-            for name in (*first_names, *first_names)
-        ]
+        """首次全帧扫描与点击前重定位都会扫描全部线索外观，各自使用对应阈值。"""
+        calls = self.full_frame_calls(None, frame, threshold)
+        return [*calls, *calls]
 
     def find_one_calls(self, task, name):
         return [item for item in task.find_one.call_args_list if item.args[0] == name]
@@ -708,20 +698,49 @@ class TestAutoCollectCluesTask(unittest.TestCase):
         self.assertEqual(task.click_box.call_count, 2)
         self.assertEqual(task._last_end_click_at, retry_time)
 
-    def test_core_template_hit_short_circuits_legacy_templates(self):
+    def test_core_template_hit_does_not_skip_other_clues_from_legacy_templates(self):
         task = self.make_task()
         frame = task.executor.frame
-        core = Box(500, 300, 60, 32, 0.99, CLUE_CORE_TEMPLATE)
-        legacy = Box(100, 100, 105, 81, 0.98, CLUE_TEMPLATES[0])
+        core = Box(500, 300, 60, 32, 0.97, CLUE_CORE_TEMPLATE)
+        legacy = Box(100, 100, 105, 81, 0.99, CLUE_TEMPLATES[0])
         self.set_candidates(task, {CLUE_CORE_TEMPLATE: [core], CLUE_TEMPLATES[0]: [legacy]})
 
         with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
             self.assertTrue(task.run())
 
-        # 现代外观命中核心靶心后，首轮扫描与点击前重定位都只查核心模板，不再扫三个旧模板。
-        core_call = self.full_frame_calls(task, frame)[0]
-        self.assertEqual(task.find_feature.call_args_list, [core_call, core_call])
-        task.click_box.assert_called_once_with(core, **UI_CLICK_OPTIONS)
+        # 核心靶心命中后仍扫描全部外观并合并候选；置信度最高的独立线索优先点击。
+        self.assertEqual(task.find_feature.call_args_list, self.clue_scan_calls(frame, CLUE_TEMPLATES[0]))
+        task.click_box.assert_called_once_with(legacy, **UI_CLICK_OPTIONS)
+
+    def test_fading_core_markers_below_default_threshold_are_all_collected(self):
+        task = self.make_task()
+        frame = task.executor.frame
+        faded = [
+            Box(739, 177, 60, 32, 0.719, CLUE_CORE_TEMPLATE),
+            Box(916, 590, 60, 32, 0.788, CLUE_CORE_TEMPLATE),
+            Box(775, 775, 60, 32, 0.741, CLUE_CORE_TEMPLATE),
+        ]
+        task.find_feature = Mock(
+            side_effect=lambda name, **kwargs: (
+                [box for box in faded if float(box.confidence) >= kwargs["threshold"]]
+                if name == CLUE_CORE_TEMPLATE
+                else []
+            )
+        )
+
+        boxes = task._find_all_clues(frame, 0.8)
+
+        self.assertEqual(
+            [(box.x, box.y, box.confidence) for box in boxes],
+            [(916, 590, 0.788), (775, 775, 0.741), (739, 177, 0.719)],
+        )
+        core_call = next(
+            item for item in task.find_feature.call_args_list if item.args[0] == CLUE_CORE_TEMPLATE
+        )
+        self.assertEqual(core_call.kwargs["threshold"], CLUE_CORE_THRESHOLD)
+        with patch("src.tasks.AutoCollectCluesTask.time.monotonic", return_value=100.0):
+            self.assertTrue(task.run())
+        task.click_box.assert_called_once_with(boxes[0], **UI_CLICK_OPTIONS)
 
     def test_click_uses_relocated_box_from_fresh_frame_captured_after_scan(self):
         task = self.make_task()
@@ -1190,6 +1209,35 @@ class TestAutoCollectCluesTask(unittest.TestCase):
             x=0, y=0, to_x=1, to_y=1, limit=1,
         )
         self.assertEqual(boxes, [])
+
+    def test_fading_core_markers_on_68_frame_are_all_found_by_real_template_matching(self):
+        root, feature_set = self.make_feature_set()
+        source = cv2.imread(str(root / "ok_templates" / "68.png"))
+        if source is None:
+            self.skipTest("local ok_templates/68.png fixture is unavailable")
+        self.assertEqual(source.shape[:2], (1080, 1920))
+
+        # 线索淡出后核心得分会低于默认 0.8，但仍明显高于普通画面的误峰。
+        at_default = feature_set.find_feature(
+            source, CLUE_CORE_TEMPLATE, threshold=0.8,
+            x=0, y=0, to_x=1, to_y=1, limit=0,
+        )
+        self.assertEqual(at_default, [])
+
+        task = self.make_task()
+
+        def find_feature(name, **kwargs):
+            frame = kwargs.pop("frame")
+            return feature_set.find_feature(frame, name, **kwargs)
+
+        task.find_feature = Mock(side_effect=find_feature)
+        boxes = task._find_all_clues(source, 0.8)
+        self.assertEqual(len(boxes), 3)
+        self.assertEqual(
+            {(box.x, box.y, box.width, box.height) for box in boxes},
+            {(916, 590, 60, 32), (775, 775, 60, 32), (739, 177, 60, 32)},
+        )
+        self.assertGreater(min(float(box.confidence) for box in boxes), CLUE_CORE_THRESHOLD)
 
     def test_real_frame_supports_one_or_five_visible_clues(self):
         root, feature_set = self.make_feature_set()

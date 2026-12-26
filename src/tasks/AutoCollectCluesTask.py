@@ -28,9 +28,9 @@ CLUE_TEMPLATES = ("线索1", "线索2", "线索3")
 # 线索的光芒会随动画变化，但中心白色靶心较稳定；补充它以便识别新的光线外观。
 CLUE_CORE_TEMPLATE = "线索核心"
 CLUE_SEARCH_TEMPLATES = (*CLUE_TEMPLATES, CLUE_CORE_TEMPLATE)
-# 实机画面都会先命中稳定的核心靶心，此时无需再扫描三个旧外观模板；
-# 三个旧模板仅在核心未命中时兜底，兼容旧截图里靶心不明显的外观。
-CLUE_PRIORITY_TEMPLATES = (CLUE_CORE_TEMPLATE, *CLUE_TEMPLATES)
+# 靶心会随线索淡出变暗：实机 68.png 中三个仍可点击的线索核心相似度只有 0.719～0.788，
+# 普通画面的核心误峰则低于 0.55。核心模板单独采用更低的阈值，避免默认 0.8 把残余线索全部漏掉。
+CLUE_CORE_THRESHOLD = 0.65
 # 最后一个线索消失后，画面会切换为「线索已集齐」并出现右下角的「结束观察」按钮。
 END_OBSERVATION_TEMPLATE = "结束观察"
 # 「线索已集齐」也可能同时显示「继续观察」和「结束观察」两个按钮，右侧按钮较窄、位置偏右。
@@ -154,7 +154,8 @@ class AutoCollectCluesTask(ForegroundGuard, GameTriggerTask):
         self.config_description.update({
             "Match Threshold": (
                 "Minimum template-matching confidence (0-1) required to accept the clue-collection screen "
-                "or the bottom-right search prompt, clue markers, and the End Observation button."
+                "or the bottom-right search prompt, legacy clue markers, and the End Observation button. "
+                "The core bullseye uses its own lower threshold."
             ),
             "Click Cooldown (s)": "Minimum seconds between two automatic clue or End Observation clicks.",
             "Clue Click Interval (s)": (
@@ -187,18 +188,22 @@ class AutoCollectCluesTask(ForegroundGuard, GameTriggerTask):
     def _find_all_clues(self, frame, threshold, *, exclude_recent=False):
         """在整帧内找出全部线索实例，并合并多个模板对同一图标的重复命中。
 
-        先查核心靶心模板：命中后直接返回，不再扫描另外三个旧外观模板。
-        只有核心完全没有命中时才回退到旧模板，避免丢失旧截图里的外观。
-        exclude_recent 用于点击前重定位：刚点过的残留图标不参与候选，
-        若核心只命中这些残留，也继续用旧模板寻找真正还可点击的线索。
+        每个外观模板都可能只认出部分线索，因此全部扫描后再统一去重，不能因某个模板有命中就提前返回；
+        核心模板使用独立阈值，避免变暗的线索低于默认阈值时被整批漏掉。
+        exclude_recent 用于点击前重定位：刚点过的残留图标不参与候选。
         """
         frame_height, frame_width = frame.shape[:2]
         collected = []
-        for template in CLUE_PRIORITY_TEMPLATES:
+        for template in CLUE_SEARCH_TEMPLATES:
             # 每个模板都搜完整画面且不限制命中数量：线索可能在任意位置，数量也可能多于三个。
+            template_threshold = (
+                min(threshold, CLUE_CORE_THRESHOLD)
+                if template == CLUE_CORE_TEMPLATE
+                else threshold
+            )
             candidates = self.find_feature(
                 template,
-                threshold=threshold,
+                threshold=template_threshold,
                 frame=frame,
                 x=0,
                 y=0,
@@ -215,20 +220,8 @@ class AutoCollectCluesTask(ForegroundGuard, GameTriggerTask):
                     for box in unique
                     if not self._was_recently_clicked(box, frame_width, frame_height)
                 ]
-                if unique:
-                    return unique
-                continue
             collected.extend(unique)
-            # 首个有命中的模板如果仍有可点击外观，就无需扫描后续旧模板。
-            # 若命中的全是刚点过、仍在淡出的图标，则继续找其它外观，避免漏掉同时存在的旧外观线索。
-            if any(
-                not self._was_recently_clicked(box, frame_width, frame_height)
-                for box in collected
-            ):
-                return deduplicate_clue_boxes(collected, frame_width, frame_height)
-        if collected:
-            return deduplicate_clue_boxes(collected, frame_width, frame_height)
-        return []
+        return deduplicate_clue_boxes(collected, frame_width, frame_height)
 
     def _capture_decision_frame(self):
         """取一张刚抓到的画面用于本次点击决策，返回 None 表示本轮不操作。"""
@@ -384,7 +377,7 @@ class AutoCollectCluesTask(ForegroundGuard, GameTriggerTask):
             self._recent_clicks.clear()
         else:
             frame_height, frame_width = frame.shape[:2]
-            # 先清理超过重新允许点击时限的旧记录，再据此决定核心命中后是否需要旧模板兜底。
+            # 先清理超过重新允许点击时限的旧记录，避免淡出中的旧图标挡住真正可点击的线索。
             recent_now = time.monotonic()
             self._recent_clicks = [
                 clicked
