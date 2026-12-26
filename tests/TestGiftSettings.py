@@ -12,6 +12,7 @@ import textwrap
 import unittest
 from unittest.mock import Mock, patch
 
+from ok.ui.qt.common.config import Language, cfg
 from ok.util.config import Config
 
 from src import gift_rules as rules
@@ -345,6 +346,13 @@ print("OK")
 
 
 class GiftSummaryTests(unittest.TestCase):
+    def setUp(self):
+        self._language = cfg.language
+        cfg.language = Language.CHINESE_SIMPLIFIED
+
+    def tearDown(self):
+        cfg.language = self._language
+
     def test_summary_reports_new_rules_without_legacy_progress(self):
         enabled = _gift_summary(rules.GiftConfig(
             enabled=True, people_per_day=2, items_per_person=3, skip=("边沁",),
@@ -374,11 +382,13 @@ class GiftSummaryTests(unittest.TestCase):
     def test_plan_panel_shows_summary_in_gift_row(self):
         script = """
 from PySide6.QtWidgets import QApplication
+from ok.ui.qt.common.config import Language, cfg
 from ok.ui.qt.kit.theme import theme
 from src.daily_plan_panel import DailyPlanPanel, _gift_summary
 from src.tasks.AutoDailyTask import AutoDailyTask
 from unittest.mock import Mock
 app = QApplication([])
+cfg.language = Language.CHINESE_SIMPLIFIED
 theme.install(app)
 task = AutoDailyTask(Mock(), None)
 config = dict(task.default_config)

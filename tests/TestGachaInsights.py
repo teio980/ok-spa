@@ -17,7 +17,7 @@ def at(second):
 def records_for(pool, levels, start_second=0, day="2026-12-01"):
     rows = []
     for index, level in enumerate(levels):
-        stamp = datetime.fromisoformat(f"{day} 10:00:00").timestamp() + start_second + index
+        stamp = datetime.fromisoformat(f"{day} 10:00:00").replace(tzinfo=ga.CST).timestamp() + start_second + index
         rows.append(row(pool=pool, level=level, at=datetime.fromtimestamp(stamp, ga.CST).strftime("%Y-%m-%d %H:%M:%S"),
                         name=f"{pool}-{index}-{level}"))
     return ga.normalise_records("10001", rows)
