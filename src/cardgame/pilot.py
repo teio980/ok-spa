@@ -265,20 +265,10 @@ class CardGamePilot:
             )
             if reset:
                 r._log("选牌异常，重置后重新识别")
-                ok, _ = r._click_verified(
+                ok, _ = r._reset_selection(
                     reset["cx"],
                     reset["cy"],
-                    lambda lines: not any(
-                        str(line.get("t", "")).strip() == "重置"
-                        and abs(line.get("cx", 1e9) - reset["cx"]) < 65
-                        and abs(line.get("cy", 1e9) - reset["cy"]) < 40
-                        for line in lines
-                    ),
-                    name="重置选牌",
-                    timeout=1.5,
-                    delay=0.2,
                     before=ls,
-                    confirm_reads=2,
                 )
                 if not ok:
                     raise _Stop("重置选牌点击未生效")

@@ -2266,5 +2266,95 @@ class AdaptiveWaitTests(RunnerTestBase):
         self.assertNotIn("重试点击（第2次）", self.s.texts())
 
 
+class ResetSelectionTests(RunnerTestBase):
+    def _selecting_runner(self):
+        r = self.new_runner(mode="pilot")
+        r.st["selecting"] = True
+        return r
+
+    def test_reset_confirms_from_the_hand_while_reset_label_stays_visible(self):
+        r = self._selecting_runner()
+        lines = [L("重置", 350, 810), L("回合 1/14", 960, 80)]
+        self.s.set_page(lines)
+        raised = hand_cards(5, selected=(2,))
+        flat = hand_cards(5)
+
+        # 点击确实把牌放平，但“重置”按钮仍在页面上；“重置”字样不是完成判据。
+        with mock.patch.object(
+            runner.recog, "read_hand", side_effect=[raised, raised, flat, flat],
+        ):
+            self.assertIsNone(r._pilot_hand(lines, {"round": "1/14"}))
+
+        self.assertEqual(self.s.clicks, [(350.0, 810.0, 0.2)])
+        self.assertNotIn("selecting", r.st)
+        self.assertNotIn("重置选牌点击未生效", self.s.texts())
+        self.assertEqual(r._look(), lines)
+
+    def test_reset_needs_two_consecutive_flat_reads_not_one_quiet_frame(self):
+        r = self._selecting_runner()
+        lines = [L("重置", 350, 810)]
+        self.s.set_page(lines)
+        raised = hand_cards(5, selected=(2,))
+        flat = hand_cards(5)
+
+        with mock.patch.object(
+            runner.recog, "read_hand", side_effect=[raised, flat, raised, raised, flat, flat],
+        ) as read:
+            self.assertIsNone(r._pilot_hand(lines, {"round": "1/14"}))
+
+        self.assertEqual(read.call_count, 6)
+        self.assertEqual(len(self.s.clicks), 1)
+
+    def test_fully_raised_hand_is_not_mistaken_for_flat_when_flags_are_relative(self):
+        r = self._selecting_runner()
+        lines = [L("重置", 350, 810)]
+        self.s.set_page(lines)
+        # 整手牌都抬起时，读牌器没有平放的参照，selected 全部为 False；
+        # 但牌心 y 仍在上抬位置，不能据此确认重置成功。
+        all_raised = hand_cards(5)
+        for card in all_raised:
+            card.update(y=838, selected=False)
+
+        with mock.patch.object(runner.recog, "read_hand", return_value=all_raised):
+            with self.assertRaisesRegex(CardGameExit, "重置选牌点击未生效"):
+                r._pilot_hand(lines, {"round": "1/14"})
+
+        self.assertEqual(self.s.clicks, [(350.0, 810.0, 0.2), (350.0, 810.0, 0.2)])
+        self.assertIn("重置选牌点击后画面未变化，重试点击（第2次）", self.s.texts())
+        self.assertIn("selecting", r.st)
+
+    def test_reset_does_not_retry_when_ocr_changed_but_hand_never_settles(self):
+        r = self._selecting_runner()
+        waiting = page([L("重置", 350, 810)])
+
+        def on_click(fake, x, y):
+            fake.current["lines"] = [L("结算中", 960, 400)]
+
+        waiting["on_click"] = on_click
+        self.s.set_page(waiting)
+
+        with mock.patch.object(runner.recog, "read_hand", return_value=[]):
+            with self.assertRaisesRegex(CardGameExit, "重置选牌点击未生效"):
+                r._pilot_hand(waiting["lines"], {"round": "1/14"})
+
+        self.assertEqual(self.s.clicks, [(350.0, 810.0, 0.2)])
+        self.assertIn("重置选牌点击后画面已变化但未到预期状态，停止重试", self.s.texts())
+        self.assertNotIn("重试点击（第2次）", self.s.texts())
+
+    def test_reset_reports_missing_card_templates_as_a_task_exit(self):
+        r = self._selecting_runner()
+        lines = [L("重置", 350, 810)]
+        self.s.set_page(lines)
+
+        with mock.patch.object(
+            runner.recog, "read_hand", side_effect=SystemExit("卡牌模板缺失，请重新安装"),
+        ):
+            with self.assertRaisesRegex(CardGameExit, "卡牌模板缺失"):
+                r._pilot_hand(lines, {"round": "1/14"})
+
+        self.assertEqual(self.s.clicks, [(350.0, 810.0, 0.2)])
+        self.assertIn("selecting", r.st)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -143,6 +143,11 @@ _HAND_SETTLE = 0.32
 _SELECT_SETTLE = 0.14
 _SELECT_CONFIRM = 0.09
 _SELECT_CLICK_SETTLE = 0.06
+# “重置”按钮点完仍在页面上，只能用牌是否落回平放位置确认。
+# 平放牌心 y 通常为 898（允许的牌顶 803..814 对应牌心 893..904）；
+# 相对平放参照上抬超过 15px 的牌，牌心不高于 888。
+_RESET_SELECTION_TIMEOUT = 2.0
+_FLAT_CARD_MIN_Y = 890
 _BALANCE_READ_DELAY = 0.3
 _BALANCE_POLL_DELAYS = (0.25, 0.3, 0.35, 0.45, 0.55, 0.7, 0.9, 1.0)
 # 胜利结算返回角色页后，按钮会先出现但短暂不接受点击；只延后再次挑战。
@@ -354,13 +359,16 @@ class CardGameRunner:
         before=None,
         confirm_reads=1,
         click=None,
+        confirm_frame=None,
     ):
-        """Click and verify the expected OCR state; retry only if nothing moved.
+        """Click and verify the expected state; retry only if nothing moved.
 
-        ``verify`` is a pure predicate over one OCR result. A changed screen
-        that does not satisfy it is an ambiguous transition and is never
-        clicked again. Two consecutive changed reads are required to count as
-        a real transition so a single noisy OCR frame cannot suppress a retry.
+        ``verify`` is a pure predicate over one OCR result (when supplied).
+        ``confirm_frame`` is an optional additional predicate over the fresh
+        frame, for effects that OCR cannot establish. A changed screen that
+        does not satisfy the expected state is ambiguous and is never clicked
+        again. Two consecutive changed reads are required to count as a real
+        transition so a single noisy OCR frame cannot suppress a retry.
         """
         baseline = _ocr_signature(before if before is not None else self._look())
         lines = []
@@ -384,7 +392,10 @@ class CardGameRunner:
                     changed += 1
                     if changed >= 2:
                         moved = True
-                if verify(lines):
+                verified = verify is None or verify(lines)
+                if verified and confirm_frame is not None:
+                    verified = confirm_frame(self._last_frame)
+                if verified:
                     confirm += 1
                     if confirm >= confirm_reads:
                         self._next_lines = lines
@@ -634,6 +645,33 @@ class CardGameRunner:
         if got is None:
             raise CardGameExit("选牌后牌面或位置无法确认，未出牌")
         raise CardGameExit(f"选中不符: 想要 {sorted(idx)} 实际 {sorted(got)}，未出牌")
+
+    def _selection_cleared(self, frame):
+        """确认新画面里所有牌都已落回平放，而不是仍处于选牌状态。"""
+        try:
+            hand = recog.read_hand(frame)
+        except SystemExit as exc:
+            raise CardGameExit(str(exc) or "卡牌模板缺失，请重新安装") from exc
+        # 整手牌都抬起时没有平放参照，read_hand 的 selected 会全为 False；
+        # 牌心绝对高度仍能区分“全部抬起”和“全部落回”。
+        return bool(hand) and all(
+            not card.get("selected") and card.get("y", 0) >= _FLAT_CARD_MIN_Y
+            for card in hand
+        )
+
+    def _reset_selection(self, x, y, *, before):
+        """点“重置”并以手牌回落为成功依据；按钮或其字样仍在不算失败。"""
+        return self._click_verified(
+            x,
+            y,
+            None,
+            name="重置选牌",
+            timeout=_RESET_SELECTION_TIMEOUT,
+            delay=0.2,
+            before=before,
+            confirm_reads=2,
+            confirm_frame=self._selection_cleared,
+        )
 
     # --------------------------------------------------------------- game text
     @staticmethod
