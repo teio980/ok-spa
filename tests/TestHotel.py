@@ -5061,6 +5061,31 @@ class TestHotelRecovery(unittest.TestCase):
             ],
         )
 
+    def test_search_recovery_limit_restarts_in_each_new_room(self):
+        # 真机日志：房间 1、2、3 各恢复一次后，房间 3 第二次超时就被误判为
+        # 「已连续恢复 3 次」。换房后应重新计数，同一房间仍限 3 次。
+        engine = HotelEngine(
+            FakeSession(), reader=lambda frame: StubView(),
+            hit_factory=lambda f: None,
+        )
+        for current in (1, 2):
+            self.assertTrue(engine._observe_room((current, 12)))
+            action = engine._begin_recovery(0.0, "测试超时")
+            self.assertEqual((action.kind, action.key), ("press", "esc"))
+            engine._finish_recovery(0.0, (current, 12))
+
+        self.assertTrue(engine._observe_room((3, 12)))
+        for _ in range(hotel_engine.MAX_SEARCH_RECOVERIES):
+            action = engine._begin_recovery(0.0, "测试超时")
+            self.assertEqual((action.kind, action.key), ("press", "esc"))
+            engine._finish_recovery(0.0, (3, 12))
+            # 重新进入同一房间不算进展，不能清零。
+            self.assertTrue(engine._observe_room((3, 12)))
+
+        action = engine._begin_recovery(0.0, "测试超时")
+        self.assertEqual(action.kind, "stop")
+        self.assertIn("已连续恢复 3 次仍未找到可寻路目标", action.label)
+
 
 class FakeCombatSession:
     """Scripted foreground session with a deterministic, advancing clock."""
