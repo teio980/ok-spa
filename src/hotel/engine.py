@@ -136,6 +136,10 @@ SHOP_RETURN_SEARCH_TIMEOUT_SECONDS = 20.0
 # the floating door label and the F prompt can be outside the current view.
 # Keep a bounded window for turn-scanning back onto the prompt.
 APPROACH_TIMEOUT_SECONDS = 30.0
+# Lining up with a distant shop can use up most of the approach timeout before
+# the first step.  While its sign stays readable the approach is still making
+# progress, so the timeout restarts, but only for this long after choosing it.
+SUPPLY_APPROACH_MAX_SECONDS = 90.0
 # A chosen battle door's floating badge fades as the player gets close.  If it
 # stays missing, only continue straight for a couple more holds before backing
 # up diagonally (S+A / S+D) to bring the door back into view.  Pure S can catch
@@ -388,6 +392,8 @@ class HotelEngine:
         self._approach_walk_blind = False
         self._approach_realign = False
         self._supply_turned = False
+        self._supply_walks = 0
+        self._supply_since = None
         self._supply_bypass_room = None
         self._table_sidesteps = 0
         self._supply_bypass_at = None
@@ -1149,16 +1155,20 @@ class HotelEngine:
                         < vision.DOOR_AIM_X - vision.DOOR_ALIGN_PX
                     ):
                         return ("lost", None)
-                elif not final and (
-                    self._approach_started_at is None or self._approach_supply
-                ):
-                    target = door_target(
-                        view, allow_supply=self._approach_supply,
-                    )
+                elif not final:
+                    if self._approach_supply:
+                        target = vision.supply_walk_target(view)
+                        aim = vision.SUPPLY_WALK_AIM_X
+                        align = vision.SUPPLY_WALK_ALIGN_PX
+                    else:
+                        target = door_target(view, allow_supply=False)
+                        aim, align = vision.DOOR_AIM_X, vision.DOOR_ALIGN_PX
                     # Near the door the floating label disappears before the
                     # interaction prompt does.  That is expected: keep holding
                     # W until the room changes or the walk timeout expires.
-                    if target is not None and door_direction(target[0])[0] != "w":
+                    if target is not None and door_direction(
+                        target[0], aim=aim, align=align,
+                    )[0] != "w":
                         return ("lost", None)
                 if self.clock() >= end:
                     return None
@@ -1306,6 +1316,8 @@ class HotelEngine:
         if not final and not fifth and self._approach_started_at is None:
             self._approach_started_at = self.clock()
             self._approach_room = self.last_progress
+        if not final and not fifth and self._approach_supply:
+            self._supply_walks += 1
         if not final and not fifth and self._approach_walk_blind:
             self._approach_blind_walks += 1
             self._approach_walk_blind = False
@@ -1428,6 +1440,8 @@ class HotelEngine:
         self._approach_walk_blind = False
         self._approach_realign = False
         self._supply_turned = False
+        self._supply_walks = 0
+        self._supply_since = None
         self._supply_bypass_room = None
         self._table_sidesteps = 0
         self._supply_bypass_at = None
@@ -1654,9 +1668,19 @@ class HotelEngine:
     def _door_action(
         self, x: int, *, approaching: bool, supply: bool = False,
     ) -> HotelAction:
-        key, label, step = vision.door_turn(x, self._door_gain)
+        # Line up more precisely before the first step: from far away a small
+        # heading error becomes a missed doorway.
+        if not approaching or (supply and self._supply_walks == 0):
+            aim, align = vision.DOOR_START_AIM_X, vision.DOOR_START_ALIGN_PX
+        elif supply:
+            aim, align = vision.SUPPLY_WALK_AIM_X, vision.SUPPLY_WALK_ALIGN_PX
+        else:
+            aim, align = vision.DOOR_AIM_X, vision.DOOR_ALIGN_PX
+        key, label, step = vision.door_turn(
+            x, self._door_gain, aim=aim, align=align,
+        )
         self._log(
-            f"DEBUG门牌 x={x} 偏移={x - vision.DOOR_AIM_X} 步长={step} "
+            f"DEBUG门牌 x={x} 偏移={x - aim} 步长={step} "
             f"增益={self._door_gain} 样本={self._door_turn_sample}"
         )
         if key == "w":
@@ -2184,10 +2208,9 @@ class HotelEngine:
             if (approaching
                     and now - self._approach_started_at >= APPROACH_TIMEOUT_SECONDS):
                 if self._approach_supply:
-                    return HotelAction(
-                        "stop",
-                        "接近补给商店后仍未打开商店页面，已停止并保留当前画面。",
-                    )
+                    # Missing the shop doorway is recoverable: re-enter the
+                    # room and try again, bounded like every other recovery.
+                    return self._begin_recovery(now, "接近补给商店后仍未进入商店")
                 return HotelAction(
                     "stop",
                     "接近战斗门后仍未出现开战提示，已停止并保留当前画面。",
@@ -2282,7 +2305,9 @@ class HotelEngine:
                 self._approach_walk_blind = True
                 return HotelAction("walk", "继续靠近战斗门", key="w")
             battle_target, supply_target, battle_labeled = (
-                vision.door_choice_details(view)
+                # The shop is chosen only after a full circle without a battle
+                # door; the slow scan for tiny labels has nothing left to find.
+                vision.door_choice_details(view, quick=self._approach_supply)
             )
             if supply_target is not None:
                 self._shop_seen_room = room
@@ -2339,6 +2364,8 @@ class HotelEngine:
                 if now - self._shop_scan_started_at >= SHOP_SCAN_SECONDS:
                     target = supply_target
                     self._approach_supply = True
+                    self._supply_walks = 0
+                    self._supply_since = now
                     # Committing to the shop must make it a real approach even
                     # if the camera turns toward it and the floating label
                     # disappears before the first W hold.
@@ -2356,6 +2383,12 @@ class HotelEngine:
                 )
                 if self._approach_supply:
                     self._supply_turned = action.kind == "turn"
+                    if (
+                        self._supply_since is not None
+                        and now - self._supply_since
+                        < SUPPLY_APPROACH_MAX_SECONDS
+                    ):
+                        self._approach_started_at = now
                 elif (
                     action.kind == "walk"
                     and not approaching

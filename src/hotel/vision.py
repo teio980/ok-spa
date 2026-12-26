@@ -50,6 +50,20 @@ DOOR_SCREEN_CENTER_X = 960
 DOOR_AIM_OFFSET = -60
 DOOR_AIM_X = DOOR_SCREEN_CENTER_X + DOOR_AIM_OFFSET
 DOOR_ALIGN_PX = 30
+# Before the first step the door is usually far away.  W walks along the camera
+# axis while the character stands left of it, so the badge offset that leads
+# into the doorway shrinks with distance: about 30-50 px for the doors measured
+# in rooms 5-9.  The normal band also accepts 90 px there, which misses a far
+# doorway by about half a metre (room 9 shop, x=878).  Start inside a narrower
+# band; once walking, the wider one above still decides when to steer again.
+DOOR_START_AIM_X = DOOR_SCREEN_CENTER_X - 45
+DOOR_START_ALIGN_PX = 15
+# On a straight walk into the shop its sign drifts left by itself: from about
+# x=915 far away to x=790 in front of the door (room 9).  Pulling it back to the
+# door aim point there would steer into the right-hand frame, so a walk that
+# started lined up is only corrected outside this wider band (760-930).
+SUPPLY_WALK_AIM_X = 845
+SUPPLY_WALK_ALIGN_PX = 85
 DOOR_FINE_PX = 55
 DOOR_SMALL_PX = 300
 # Camera steering uses proportional relative-mouse counts once the engine has
@@ -759,9 +773,13 @@ def _battle_door_key(key: str) -> bool:
 
 
 def _door_groups(
-    view: FrameView,
+    view: FrameView, *, quick: bool = False,
 ) -> tuple[list[tuple[int, int]], list[tuple[int, int]], bool]:
-    """Return the battle-door and supply-shop targets seen in this frame."""
+    """Return the battle-door and supply-shop targets seen in this frame.
+
+    ``quick`` skips the slow tiled scan for tiny battle labels when a supply
+    shop is already readable.
+    """
     battle: list[tuple[int, int]] = []
     supply: list[tuple[int, int]] = []
     search_words: list = []
@@ -797,9 +815,9 @@ def _door_groups(
         if not search_words:
             search_words = list(words)
         collect(words)
-        if battle:
+        if battle or (quick and supply):
             break
-    if not battle:
+    if not battle and not (quick and supply):
         # Template 61: 在两个门的远景下整块搜索区读不到门牌，只有切成小块后
         # OCR 才能认出约 18x12 的「战斗」。仅当整块扫描没有战斗门时逐块重试，
         # 一旦找到就停，避免对已经可识别的画面增加开销。
@@ -860,7 +878,7 @@ def door_choices(
 
 
 def door_choice_details(
-    view: FrameView,
+    view: FrameView, *, quick: bool = False,
 ) -> tuple[tuple[int, int] | None, tuple[int, int] | None, bool]:
     """Return battle and supply targets plus whether a label found the door.
 
@@ -868,7 +886,7 @@ def door_choice_details(
     template match.  Callers can then ignore a template-only icon while a
     recently seen shop label is merely flickering out for a frame.
     """
-    battle, supply, labeled = _door_groups(view)
+    battle, supply, labeled = _door_groups(view, quick=quick)
     return (
         battle[0] if battle else None,
         supply[0] if supply else None,
@@ -918,6 +936,18 @@ def heal_table_in_path(view: FrameView) -> bool:
         and left <= word.x + word.width / 2 <= right
         for word in view.locate(HEAL_TABLE_SEARCH, scale=view.door_scale)
     )
+
+
+def supply_walk_target(view: FrameView) -> tuple[int, int] | None:
+    """Return the target to check while already walking toward a supply shop.
+
+    The shop is only chosen after a full circle without a battle door, so a
+    readable shop sign is enough here.  Scanning every tile for tiny battle
+    labels takes seconds per frame, during which W cannot be corrected.
+    """
+    battle, supply, _labeled = _door_groups(view, quick=True)
+    found = battle or supply
+    return found[0] if found else None
 
 
 def final_room_target(
@@ -1134,14 +1164,16 @@ def room_level(view: FrameView) -> str | None:
     return None
 
 
-def door_direction(x: int) -> tuple[str, str]:
+def door_direction(
+    x: int, *, aim: int = DOOR_AIM_X, align: int = DOOR_ALIGN_PX,
+) -> tuple[str, str]:
     """Return ``(turn command, label)`` for a door centre at ``x``.
 
     The aim point is left of the screen centre so walking forward enters the
     doorway instead of hugging its left side.
     """
-    offset = x - DOOR_AIM_X
-    if abs(offset) <= DOOR_ALIGN_PX:
+    offset = x - aim
+    if abs(offset) <= align:
         return "w", "靠近战斗门"
     side = "left" if offset < 0 else "right"
     if abs(offset) <= DOOR_SMALL_PX:
@@ -1151,17 +1183,20 @@ def door_direction(x: int) -> tuple[str, str]:
     return side, "对准战斗门"
 
 
-def door_turn(x: int, gain: float | None = None) -> tuple[str, str, int | None]:
+def door_turn(
+    x: int, gain: float | None = None, *,
+    aim: int = DOOR_AIM_X, align: int = DOOR_ALIGN_PX,
+) -> tuple[str, str, int | None]:
     """Return ``(command, label, signed mouse counts)`` for a door centre.
 
     ``door_direction`` keeps the coarse/fine command names.  The engine also
     passes the signed proportional count to ``turn_view`` so a far door turns
     quickly while a nearby door cannot bounce across the aim point.
     """
-    key, label = door_direction(x)
+    key, label = door_direction(x, aim=aim, align=align)
     if key == "w":
         return key, label, None
-    offset = x - DOOR_AIM_X
+    offset = x - aim
     return key, label, _proportional_turn(offset, gain)
 
 

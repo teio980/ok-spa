@@ -315,6 +315,43 @@ class TestHotelVision(unittest.TestCase):
         self.assertIsNone(vision.target_tier("highest_minus_1", "IV", 0))
         self.assertIsNone(vision.target_tier("other", "IV"))
 
+    def test_start_band_rejects_offsets_that_miss_a_far_doorway(self):
+        def start(x):
+            return vision.door_turn(
+                x, 0.1, aim=vision.DOOR_START_AIM_X,
+                align=vision.DOOR_START_ALIGN_PX,
+            )
+
+        # Live rooms 5, 7 and 8 started at 922, 916 and 918; room 6 (886) and
+        # the room 9 shop (878) drifted left of the doorway on the way.
+        for x in (916, 918, 922):
+            self.assertEqual(start(x)[0], "w", x)
+        for x in (878, 886):
+            self.assertTrue(start(x)[0].startswith("left"), x)
+            self.assertLess(start(x)[2], 0)
+            self.assertEqual(vision.door_turn(x)[0], "w")
+        # The start band stays inside the walking band: no immediate re-steer.
+        for side in (-1, 1):
+            edge = vision.DOOR_START_AIM_X + side * vision.DOOR_START_ALIGN_PX
+            self.assertEqual(vision.door_direction(edge)[0], "w")
+
+    def test_supply_walk_target_skips_the_tiled_scan_when_the_shop_is_read(self):
+        shop = OcrWord("补给商店", x=840, y=300, width=120, height=30)
+        view = StubView(locs={vision.DOOR_SEARCH: (shop,)})
+        boxes = []
+        read = view.locate
+
+        def locate(box, **kwargs):
+            boxes.append(tuple(box))
+            return read(box, **kwargs)
+
+        view.locate = locate
+        self.assertEqual(vision.supply_walk_target(view), shop.center)
+        self.assertEqual(boxes, [vision.DOOR_SEARCH])
+        battle = OcrWord("战斗", x=700, y=300, width=80, height=30)
+        view.locs[vision.DOOR_SEARCH] = (shop, battle)
+        self.assertEqual(vision.supply_walk_target(view), battle.center)
+
     def test_door_direction_tiers(self):
         self.assertEqual(vision.DOOR_AIM_X, 900)
         self.assertEqual(vision.door_direction(900), ("w", "靠近战斗门"))
@@ -2769,8 +2806,60 @@ class TestHotelEngine(unittest.TestCase):
             + hotel_engine.APPROACH_TIMEOUT_SECONDS
         )
         action = engine._next_action(empty, empty.frame)
-        self.assertEqual(action.kind, "stop")
-        self.assertIn("接近补给商店后仍未打开商店页面", action.label)
+        # Missing the doorway re-enters the room instead of ending the run.
+        self.assertEqual((action.kind, action.key), ("press", "esc"))
+        self.assertTrue(engine._recovery_active)
+        self.assertIn("接近补给商店后仍未进入商店", engine._recovery_reason)
+
+    def _committed_shop_engine(self):
+        session, engine = self._shop_scan_engine()
+        far = self._supply_room(shop_x=1200)
+        engine._next_action(far, far.frame)
+        session.time = hotel_engine.SHOP_SCAN_SECONDS
+        self.assertEqual(engine._next_action(far, far.frame).kind, "turn")
+        self.assertTrue(engine._approach_supply)
+        return session, engine
+
+    def test_slow_alignment_does_not_use_up_the_shop_approach_timeout(self):
+        # Live room 9: 20 s of lining up plus one walk ended the run right in
+        # front of the shop door.
+        session, engine = self._committed_shop_engine()
+        for x in (1150, 1100, 1050, 1000, 950, 916):
+            session.time += 6.0
+            view = self._supply_room(shop_x=x)
+            action = engine._next_action(view, view.frame)
+            self.assertIn(action.kind, ("turn", "walk"), x)
+        self.assertEqual(action.kind, "walk")
+
+    def test_visible_shop_that_is_never_reached_is_still_bounded(self):
+        session, engine = self._committed_shop_engine()
+        view = self._supply_room(shop_x=916)
+        limit = (
+            hotel_engine.SUPPLY_APPROACH_MAX_SECONDS
+            + hotel_engine.APPROACH_TIMEOUT_SECONDS
+        )
+        for _ in range(int(limit / 5) + 2):
+            session.time += 5.0
+            action = engine._next_action(view, view.frame)
+            if action.kind == "press":
+                break
+        self.assertEqual((action.kind, action.key), ("press", "esc"))
+        self.assertTrue(engine._recovery_active)
+
+    def test_shop_sign_drifting_left_on_a_straight_walk_is_not_corrected(self):
+        session, engine = self._committed_shop_engine()
+        engine._supply_walks = 1
+        for x, kind in ((916, "walk"), (808, "walk"), (790, "walk"),
+                        (700, "turn"), (1000, "turn")):
+            with self.subTest(x=x):
+                view = self._supply_room(shop_x=x)
+                self.assertEqual(
+                    engine._next_action(view, view.frame).kind, kind)
+                session.actions.clear()
+                engine.reader = lambda frame, view=view: view
+                self.assertEqual(
+                    engine._hold_walk(0.2),
+                    None if kind == "walk" else ("lost", None))
 
     def test_supply_approach_ignores_template_only_battle_icon(self):
         session, engine = self._shop_scan_engine()
@@ -3303,6 +3392,27 @@ class TestHotelEngine(unittest.TestCase):
             actions_at_combat[-2:], [("up", "w"), ("press", "f")],
         )
         self.assertEqual(combat.run.call_count, 1)
+
+    def _walking_engine(self, session, reader):
+        engine = HotelEngine(session, reader=reader, hit_factory=lambda f: None)
+        engine.last_progress = (5, 12)
+        return engine
+
+    def test_far_target_is_lined_up_precisely_only_before_the_first_step(self):
+        engine = HotelEngine(
+            FakeSession(), reader=lambda frame: None, hit_factory=lambda f: None,
+        )
+        engine._door_gain = 0.1
+        for supply in (False, True):
+            with self.subTest(supply=supply):
+                engine._supply_walks = 0
+                self.assertEqual(engine._door_action(
+                    878, approaching=supply, supply=supply,
+                ).kind, "turn")
+                engine._supply_walks = 1
+                self.assertEqual(engine._door_action(
+                    878, approaching=True, supply=supply,
+                ).kind, "walk")
 
     def _walking_engine(self, session, reader):
         engine = HotelEngine(session, reader=reader, hit_factory=lambda f: None)
