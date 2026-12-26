@@ -5185,6 +5185,60 @@ class TestHotelRecovery(unittest.TestCase):
             ],
         )
 
+    def _run_slow_recovery(self, menu_delay, load_delay):
+        """Recover with a slow exit and a slow reload; ``None`` never loads."""
+        session = FakeSession()
+        combat = Mock()
+        combat.run.return_value = SimpleNamespace(
+            ok=False, message="测试用战斗停止。", result="aborted",
+            frame=np.zeros((1080, 1920, 3), dtype=np.uint8),
+        )
+        clicked = {}
+
+        def reader(frame):
+            points = [c[1:] for c in _clicks(session)]
+            if vision.RUN_REBOOK_CLICK in points:
+                since = clicked.setdefault("rebook", session.time)
+                if load_delay is None or session.time - since < load_delay:
+                    return StubView()
+                return room_view(1, 3, "I", prompt=False, start=True)
+            if vision.PAUSE_KEEP_PROGRESS_CLICK in points:
+                since = clicked.setdefault("keep", session.time)
+                if session.time - since < menu_delay:
+                    return StubView()
+                return run_menu_view()
+            if ("press", "esc") in session.actions:
+                return pause_menu_view()
+            return room_view(1, 3, "I", doors=())
+
+        engine = HotelEngine(
+            session, mode="lowest", reader=reader,
+            hit_factory=lambda f: None, combat_factory=lambda s: combat,
+            resume=True,
+        )
+        with patch.object(
+            hotel_engine, "SEARCH_RECOVERY_TIMEOUT_SECONDS", 0.4,
+        ), patch.object(hotel_engine, "turn_view", side_effect=self.fake_turn):
+            result = engine.run()
+        return session, combat, result, clicked
+
+    def test_slow_exit_does_not_use_up_the_reload_window(self):
+        # 真机日志：返回难度页用了约 21 秒，续订后加载到 65% 就被共用的
+        # 30 秒计时误判超时。两个阶段都应有完整的等待时间。
+        _session, combat, result, _clicked = self._run_slow_recovery(21.0, 15.0)
+        self.assertEqual(result.message, "测试用战斗停止。")
+        combat.run.assert_called_once()
+
+    def test_reload_that_never_finishes_still_stops(self):
+        session, combat, result, clicked = self._run_slow_recovery(21.0, None)
+        self.assertFalse(result.ok)
+        self.assertIn("按 Esc 保留进度并续订客房后未能重新进入房间", result.message)
+        waited = session.time - clicked["rebook"]
+        self.assertAlmostEqual(
+            waited, hotel_engine.RECOVERY_TIMEOUT_SECONDS, delta=2.0,
+        )
+        combat.run.assert_not_called()
+
     def test_search_recovery_limit_restarts_in_each_new_room(self):
         # 真机日志：房间 1、2、3 各恢复一次后，房间 3 第二次超时就被误判为
         # 「已连续恢复 3 次」。换房后应重新计数，同一房间仍限 3 次。

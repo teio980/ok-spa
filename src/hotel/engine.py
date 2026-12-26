@@ -72,6 +72,8 @@ RECOVERY_ESC_RETRY_SECONDS = 2.0
 MAX_RECOVERY_ESC_PRESSES = 3
 MAX_KEEP_PROGRESS_CLICKS = 3
 MAX_REBOOK_CLICKS = 3
+# Applies to each recovery stage, not the whole trip: leaving the room and
+# loading back into it each take many seconds on a real client.
 RECOVERY_TIMEOUT_SECONDS = 30.0
 MAX_SEARCH_RECOVERIES = 3
 # Training-panel entry: F2 -> hotel tab -> hotel card -> interaction prompt.
@@ -826,9 +828,13 @@ class HotelEngine:
                 self._keep_progress_at = now
                 self._keep_progress_clicks += 1
                 self._keep_progress_clicked = True
+                # Returning to the difficulty page gets its own window.
+                self._recovery_started_at = now
             elif action.label == "续订客房":
                 self._rebook_at = now
                 self._rebook_clicks += 1
+                # So does loading back into the room.
+                self._recovery_started_at = now
             elif action.label == "终止并结算":
                 # 只点一次：结算过程可能仍有过渡帧，重复点击可能误触其它按钮。
                 self._abandon_clicked_at = now
