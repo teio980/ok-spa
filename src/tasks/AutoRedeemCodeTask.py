@@ -6,6 +6,7 @@ import time
 from ok import Logger
 
 from src import keybindings
+from src.click_timing import click_task_relative
 from src.redeem_codes import (
     BUILTIN_CODES,
     ONLINE_CODES_URL,
@@ -129,10 +130,14 @@ class AutoRedeemCodeTask(ForegroundGuard, MyBaseTask):
         )
 
     def _click_box(self, box, frame):
+        return self._click_ui(*self._box_center(box, frame))
+
+    def _click_ui(self, rx, ry):
+        """Hover, re-check the input guard, then press through ok-script."""
         if not self._input_allowed():
             return False
-        self.click_relative(*self._box_center(box, frame), after_sleep=0.45)
-        return True
+        return click_task_relative(
+            self, rx, ry, recheck=self._input_allowed)
 
     @staticmethod
     def _redeem_entry_point(box, frame):
@@ -144,10 +149,7 @@ class AutoRedeemCodeTask(ForegroundGuard, MyBaseTask):
         )
 
     def _click_redeem_entry(self, box, frame):
-        if not self._input_allowed():
-            return False
-        self.click_relative(*self._redeem_entry_point(box, frame), after_sleep=0.45)
-        return True
+        return self._click_ui(*self._redeem_entry_point(box, frame))
 
     def _press_escape(self):
         if not self._input_allowed():
@@ -159,7 +161,8 @@ class AutoRedeemCodeTask(ForegroundGuard, MyBaseTask):
         """Focus, clear and type one code, always releasing a held Ctrl."""
         if not self._input_allowed():
             return False
-        self.click_relative(*INPUT_POINT, after_sleep=0.18)
+        if not self._click_ui(*INPUT_POINT):
+            return False
         ctrl_down = False
         try:
             if not self._input_allowed():

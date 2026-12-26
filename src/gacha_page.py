@@ -3,19 +3,28 @@ from __future__ import annotations
 
 import json
 import unicodedata
+from collections.abc import Callable
 from dataclasses import is_dataclass
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QStandardPaths, QThread, Signal
-from PySide6.QtGui import QAction, QColor
+from shiboken6 import isValid
+
+from PySide6.QtCore import (
+    QAbstractAnimation, QEasingCurve, QEvent, QParallelAnimationGroup, QPointF, QPropertyAnimation, QRectF,
+    QSettings, QSize, Qt, QStandardPaths, QThread, QTimer, Signal,
+)
+from PySide6.QtGui import (
+    QAction, QColor, QFont, QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient,
+)
 from PySide6.QtWidgets import (
-    QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
-    QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu,
+    QApplication, QBoxLayout, QButtonGroup, QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+    QFileDialog, QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QMenu,
     QMessageBox, QPushButton, QScrollArea, QSizePolicy, QStackedWidget, QToolButton,
     QVBoxLayout, QWidget,
 )
 
 from ok.ui.qt.kit import Button, Card, ComboBox, Label
+from ok.ui.qt.kit.theme import theme
 from ok.ui.qt.widget.CustomTab import CustomTab
 
 from src import gacha_analysis
@@ -23,14 +32,20 @@ from src import gacha_insights as gi
 from src.gacha_analysis_ui import (
     GachaFilterBar, GachaOverview, RatingPanel, TrendPanel,
 )
-from src.gacha_art import GachaArtStore
-from src.gacha_art_ui import GachaArtBridge, GachaAvatarBadge, GachaPortraitFrame
-from src.gacha_history_ui import ElidedLabel, GachaHistoryView
+from src.gacha_art_ui import GachaArtBridge, GachaAvatarBadge
+from src.gacha_history_ui import (
+    OVERLAY_ACTIVE_COLOR,
+    OVERLAY_PANEL_COLOR,
+    OVERLAY_SECONDARY_COLOR,
+    ElidedLabel,
+    GachaHistoryView,
+)
 from src.gacha_odds_ui import GachaOddsPanel
 from src.gacha_preferences import GachaPreferences
 from src.gacha_visuals import (
-    GachaEmptyState, GachaEventRow, GachaHero, GachaIconTile, GachaMetricCard,
-    GachaPoolCard, GachaSectionHeader,
+    GachaEmptyState, GachaEventRow, GachaIconTile, GachaMetricCard,
+    GachaHero, GachaPoolCard, GachaSectionHeader, gacha_palette,
+    pool_type_badge_colors, pool_type_label,
 )
 from src.gacha_store import GachaStore, GachaStoreError
 from src.silver_gacha_api import SilverGachaError, sync_all
@@ -38,6 +53,75 @@ from src.ui_text import tr as _tr
 
 UNKNOWN = "—"
 EVENT_PAGE_SIZE = 40
+# The expanded pool card switches to its two-column upstream layout (summary
+# beside the title, analytics + history beneath) once it is at least this wide.
+EXPANSION_WIDE_MIN = 560
+# The header grid (title + progress beside the two metric tiles) needs room for
+# the tiles' natural minimum width; below this the header stacks like upstream.
+POOL_HEADER_WIDE_MIN = 600
+QWIDGETSIZE_MAX = 16_777_215
+# One soft, sheet-like silhouette for the whole page; the smaller surfaces use
+# proportionally softer radii instead of sharp 3–8px corners.
+PAPER_RADIUS = 24.0
+
+
+def _blend(base: QColor, tint: QColor, amount: float) -> QColor:
+    """Mix two opaque colours; ``amount`` is the tint's share in [0, 1]."""
+    ratio = max(0.0, min(1.0, float(amount)))
+    return QColor(
+        int(round(base.red() * (1.0 - ratio) + tint.red() * ratio)),
+        int(round(base.green() * (1.0 - ratio) + tint.green() * ratio)),
+        int(round(base.blue() * (1.0 - ratio) + tint.blue() * ratio)),
+    )
+
+
+class _GachaPaperSurface(QWidget):
+    """Warm stationery backdrop with a restrained indigo starlight wash."""
+
+    def paintEvent(self, _event):  # noqa: N802 - Qt override
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rect = QRectF(self.rect())
+        palette = gacha_palette()
+        shape = QPainterPath()
+        shape.addRoundedRect(rect, PAPER_RADIUS, PAPER_RADIUS)
+        painter.save()
+        painter.setClipPath(shape)
+        base = QLinearGradient(rect.topLeft(), rect.bottomLeft())
+        base.setColorAt(0.0, QColor(palette["bg"]))
+        base.setColorAt(1.0, QColor(palette["bg_bottom"]))
+        painter.fillRect(rect, base)
+        glow = QRadialGradient(QPointF(rect.right() - 80, 40), max(280.0, rect.width() * 0.48))
+        violet = QColor(palette["violet"])
+        violet.setAlpha(24 if theme.is_dark() else 20)
+        glow.setColorAt(0.0, violet)
+        violet.setAlpha(0)
+        glow.setColorAt(1.0, violet)
+        painter.fillRect(rect, glow)
+        lower = QRadialGradient(QPointF(rect.left() + rect.width() * 0.22, rect.bottom()), max(240.0, rect.height() * 0.5))
+        gold = QColor(palette["gold"])
+        gold.setAlpha(15 if theme.is_dark() else 18)
+        lower.setColorAt(0.0, gold)
+        gold.setAlpha(0)
+        lower.setColorAt(1.0, gold)
+        painter.fillRect(rect, lower)
+        # Fine paper fibres: sparse, low-contrast, never competing with the data.
+        ink = QColor(palette["ink"])
+        ink.setAlpha(11 if theme.is_dark() else 12)
+        painter.setPen(QPen(ink, 1.0))
+        step = 42
+        for y in range(18, int(rect.height()), step):
+            for x in range(18 + ((y // step) % 2) * 21, int(rect.width()), step):
+                painter.drawPoint(x, y)
+        painter.restore()
+        # A fine paper edge keeps the rounded silhouette legible on themes
+        # whose surrounding window colour is close to the sheet itself.
+        outline = QPainterPath()
+        outline.addRoundedRect(rect.adjusted(0.5, 0.5, -0.5, -0.5), PAPER_RADIUS - 0.5, PAPER_RADIUS - 0.5)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor(palette["border"]), 1.0))
+        painter.drawPath(outline)
+        painter.end()
 
 
 def _number(value) -> str:
@@ -254,7 +338,7 @@ class _SyncWorker(QThread):
 
 
 class LatestDrawChip(QFrame):
-    """A compact newest-five-star entry: cached/fallback avatar plus name."""
+    """A compact newest-five-star entry that activates its pool card."""
 
     clicked = Signal(str)
 
@@ -268,7 +352,7 @@ class LatestDrawChip(QFrame):
         self.avatar = GachaAvatarBadge(self, size=26, circular=True)
         self.avatar.bind(bridge, str(draw.name), "avatar")
         row.addWidget(self.avatar)
-        self.name_label = ElidedLabel(str(draw.name), self)
+        self.name_label = ElidedLabel(str(draw.name), self, reserve_width=True)
         self.name_label.setObjectName("gachaLatestDrawName")
         self.name_label.setMaximumWidth(92)
         self.name_label.setToolTip(str(draw.name))
@@ -279,9 +363,23 @@ class LatestDrawChip(QFrame):
         if getattr(draw, "interval", None) is not None:
             parts.append(_tr("{n} 抽", "{n} pulls").format(n=draw.interval))
         self.full_title = " · ".join(parts)
-        self.setToolTip(self.full_title)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip(self.full_title + _tr(" · 点击展开当前卡池", " · Click to expand this pool"))
         self.setAccessibleName(self.full_title)
-        self.setStyleSheet("QFrame#gachaLatestDrawChip { background: rgba(255,255,255,0.045); border-radius: 13px; }")
+        self.apply_theme()
+
+    def apply_theme(self, base: QColor | None = None) -> None:
+        """Tint the chip against the surface it sits on (upstream #e9ba6c10)."""
+        if base is None:
+            base = QColor(theme.color("surface"))
+        dark = theme.is_dark()
+        background = _blend(QColor(base), QColor("#e9ba6c"), 0.07 if dark else 0.16)
+        foreground = QColor("#f6d99f") if dark else QColor("#7a5516")
+        self.setStyleSheet(
+            f"QFrame#gachaLatestDrawChip {{ background: {background.name()}; border: none; border-radius: 13px; }}"
+            f" QLabel#gachaLatestDrawName {{ color: {foreground.name()}; font-size: 12px; font-weight: 600;"
+            " background: transparent; border: none; }"
+        )
 
     def mouseReleaseEvent(self, event):  # noqa: N802 - Qt override
         if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
@@ -291,53 +389,203 @@ class LatestDrawChip(QFrame):
         super().mouseReleaseEvent(event)
 
 
-class GachaCharacterDialog(QDialog):
-    """Frameless enlarged character artwork; Esc or a backdrop click closes it."""
+class PoolMetricTile(QFrame):
+    """Tinted metric block used by the pool card summary (upstream style)."""
 
-    def __init__(self, name: str, bridge=None, parent=None):
+    def __init__(self, key: str, caption: str, *, featured: bool = False, parent=None):
         super().__init__(parent)
-        self.character_name = name
-        self.setObjectName("gachaCharacterDialog")
-        self.setWindowTitle(name)
-        self.setModal(True)
-        self.setWindowFlags(Qt.WindowType.Dialog | Qt.WindowType.FramelessWindowHint)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(10, 10, 10, 10)
-        self.frame = GachaPortraitFrame(self, width=620, height=330, banner=True)
-        self.frame.setObjectName("gachaCharacterLarge")
-        layout.addWidget(self.frame)
-        caption = QLabel(name, self)
-        caption.setObjectName("gachaCharacterLargeCaption")
-        caption.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        layout.addWidget(caption)
-        self.focus = None
-        pixmap = None
-        if bridge is not None:
-            self.focus = bridge.focus(name, "portrait")
-            pixmap = bridge.cached(name, "portrait")
-            if pixmap is None:
-                bridge.subscribe(name, "portrait", self._art_ready)
-        self.frame.set_artwork(pixmap, self.focus, name[:1])
-        self.resize(640, 390)
+        self.key = key
+        self.featured = bool(featured)
+        self._inline = False
+        self._base = QColor(theme.color("surface"))
+        self.setObjectName("gachaPoolMetric")
+        self.setProperty("metric", key)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self._layout = QBoxLayout(QBoxLayout.Direction.TopToBottom, self)
+        self._layout.setContentsMargins(10, 7, 10, 8)
+        self._layout.setSpacing(3)
+        self.caption_label = QLabel(caption, self)
+        self.caption_label.setObjectName("gachaPoolMetricCaption")
+        self.caption_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.value_label = QLabel(UNKNOWN, self)
+        self.value_label.setObjectName("gachaPoolMetricValue")
+        self.value_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self._layout.addWidget(self.caption_label)
+        self._layout.addWidget(self.value_label)
+        theme.changed.connect(self._style)
+        self._style()
 
-    def _art_ready(self, pixmap) -> None:
-        self.frame.set_artwork(pixmap, self.focus, self.character_name[:1])
+    def set_value(self, text: str) -> None:
+        self.value_label.setText(str(text))
 
-    def mouseReleaseEvent(self, event):  # noqa: N802 - Qt override
-        if event.button() == Qt.MouseButton.LeftButton:
-            local = self.frame.mapFrom(self, event.position().toPoint())
-            if not self.frame.rect().contains(local):
-                self.reject()
-                event.accept()
-                return
-        super().mouseReleaseEvent(event)
+    def set_base(self, base: QColor) -> None:
+        self._base = QColor(base)
+        self._style()
+
+    def set_inline(self, inline: bool) -> None:
+        """Lay the caption and value out on one row (expanded wide card)."""
+        inline = bool(inline)
+        if inline == self._inline:
+            return
+        self._inline = inline
+        if inline:
+            self._layout.setDirection(QBoxLayout.Direction.LeftToRight)
+            self._layout.setContentsMargins(9, 7, 9, 7)
+            self._layout.setSpacing(6)
+            self.value_label.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            self._layout.setStretch(0, 1)
+        else:
+            self._layout.setDirection(QBoxLayout.Direction.TopToBottom)
+            self._layout.setContentsMargins(10, 7, 10, 8)
+            self._layout.setSpacing(3)
+            self.value_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            self._layout.setStretch(0, 0)
+        self._style()
+
+    def _style(self, *_args) -> None:
+        palette = gacha_palette()
+        soft = palette["violet_soft"] if self.featured else palette["gold_soft"]
+        top = _blend(QColor(palette["surface"]), QColor(soft), 0.70)
+        bottom = QColor(palette["surface"])
+        edge = QColor(palette["border_soft"])
+        value = palette["violet"] if self.featured else palette["gold"]
+        secondary = palette["muted_text"]
+        size = 24 if self._inline else 28
+        self.setStyleSheet(
+            "QFrame#gachaPoolMetric {"
+            f" background: qlineargradient(x1:0, y1:0, x2:1, y2:0.45, stop:0 {top.name()}, stop:1 {bottom.name()});"
+            f" border: 1px solid {edge.name()}; border-radius: 12px; }}"
+            "QLabel#gachaPoolMetricCaption {"
+            f" color: {secondary}; font-size: 11px; background: transparent; border: none; }}"
+            "QLabel#gachaPoolMetricValue {"
+            f" color: {value}; font-size: {size}px; font-weight: 700; background: transparent; border: none; }}"
+        )
+
+
+class PoolHeaderButton(QPushButton):
+    """Pool title row: bold title on the left, pull-count pill and chevron on the right.
+
+    ``text()`` keeps the plain ``name  N 抽`` string for accessibility and
+    tests; the pill and chevron are painted by the button itself.
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("gachaPoolTitle")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFlat(True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(32)
+        self.setStyleSheet("QPushButton { background: transparent; border: none; padding: 0; }")
+        self._title = ""
+        self._count_text = ""
+        self._expanded = False
+        self._base = QColor(theme.color("surface"))
+
+    def focusInEvent(self, event):  # noqa: N802 - Qt override
+        super().focusInEvent(event)
+        if event.reason() == Qt.FocusReason.MouseFocusReason:
+            # Pointer users get the quiet card treatment, never an inset focus
+            # rectangle. Keyboard traversal (Tab / Shift+Tab) still paints it.
+            self.clearFocus()
+
+    def set_content(self, title: str, count_text: str, expanded: bool) -> None:
+        self._title = str(title)
+        self._count_text = str(count_text)
+        self._expanded = bool(expanded)
+        self.update()
+
+    def set_base(self, base: QColor) -> None:
+        self._base = QColor(base)
+        self.update()
+
+    def sizeHint(self):  # noqa: N802 - Qt override
+        return QSize(200, 32)
+
+    def minimumSizeHint(self):  # noqa: N802 - Qt override
+        return QSize(120, 32)
+
+    def _title_font(self) -> QFont:
+        font = QFont(self.font())
+        font.setPixelSize(17)
+        font.setWeight(QFont.Weight.DemiBold)
+        return font
+
+    def _pill_font(self) -> QFont:
+        font = QFont(self.font())
+        font.setPixelSize(13 if self._expanded else 12)
+        font.setWeight(QFont.Weight.DemiBold)
+        return font
+
+    def paintEvent(self, event):  # noqa: N802 - Qt override
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+        rect = QRectF(self.rect())
+        palette = gacha_palette()
+        if self.hasFocus():
+            ring = QColor(palette["violet"])
+            ring.setAlpha(175)
+            painter.setPen(QPen(ring, 1.4))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(rect.adjusted(1.0, 1.0, -1.0, -1.0), 7.0, 7.0)
+        center_y = rect.center().y()
+        chevron = 7.0
+        chevron_x = rect.right() - 4.0 - chevron / 2
+        pen = QPen(QColor(palette["ink_secondary"]), 1.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        if self._expanded:
+            painter.drawPolyline([
+                QPointF(chevron_x - chevron / 2, center_y + 2.4),
+                QPointF(chevron_x, center_y - 2.8),
+                QPointF(chevron_x + chevron / 2, center_y + 2.4),
+            ])
+        else:
+            painter.drawPolyline([
+                QPointF(chevron_x - chevron / 2, center_y - 2.4),
+                QPointF(chevron_x, center_y + 2.8),
+                QPointF(chevron_x + chevron / 2, center_y - 2.4),
+            ])
+        pill_font = self._pill_font()
+        pill_text_width = QFontMetrics(pill_font).horizontalAdvance(self._count_text)
+        pill_width = pill_text_width + (10 if self._expanded else 20)
+        pill_height = 22.0
+        pill_right = chevron_x - chevron / 2 - 9.0
+        pill_rect = QRectF(pill_right - pill_width, center_y - pill_height / 2, pill_width, pill_height)
+        accent = QColor(palette["violet"])
+        if not self._expanded:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(_blend(QColor(palette["surface"]), QColor(palette["violet"]), 0.11))
+            painter.drawRoundedRect(pill_rect, pill_height / 2, pill_height / 2)
+        painter.setFont(pill_font)
+        painter.setPen(accent)
+        painter.drawText(pill_rect, Qt.AlignmentFlag.AlignCenter, self._count_text)
+        title_font = self._title_font()
+        painter.setFont(title_font)
+        painter.setPen(QColor(palette["ink"]))
+        title_left = rect.left() + 1.0
+        title_width = max(0.0, pill_rect.left() - 8.0 - title_left)
+        title = QFontMetrics(title_font).elidedText(self._title, Qt.TextElideMode.ElideRight, int(title_width))
+        painter.drawText(QRectF(title_left, rect.top(), title_width, rect.height()),
+                         Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, title)
+        painter.end()
 
 
 class SilverPoolCard(QFrame):
-    """Collapsed, selectable pool card with lifetime pity and recent pulls."""
+    """Upstream-style pool card.
+
+    Collapsed: title + pull-count pill, two tinted average tiles, the latest
+    five-star chips and the lifetime pity line.  Expanded: the same card spans
+    the whole grid row, moves the summary beside the title and hosts the shared
+    analytics/history expansion inside its own frame.
+    """
 
     clicked = Signal(str)
-    characterClicked = Signal(str)
 
     def __init__(self, card, *, selected: bool = False, expanded: bool = False,
                  bridge=None, parent=None):
@@ -345,120 +593,422 @@ class SilverPoolCard(QFrame):
         self.card = card
         self.selected = bool(selected)
         self.expanded = bool(expanded)
+        self.bridge = bridge
+        self.expansion_home: QWidget | None = None
+        self._expansion: QWidget | None = None
+        self._wide = False
+        self._hover = False
+        self._base = QColor(theme.color("surface"))
+        self._tiles: list[PoolMetricTile] = []
         self.setObjectName("gachaSilverCard")
-        self.setProperty("poolName", card.name)
+        self.setProperty("poolName", str(card.name))
         self.setProperty("selected", self.selected)
         self.setProperty("expanded", self.expanded)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         self.setAccessibleName(_tr("卡池：", "Pool: ") + str(card.name))
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(12, 10, 12, 10)
-        layout.setSpacing(7)
-        self.title_button = QPushButton(self)
-        self.title_button.setObjectName("gachaPoolTitle")
-        self.title_button.setFlat(True)
-        self.title_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.title_button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(15, 12, 15, 12)
+        self._grid.setHorizontalSpacing(12)
+        self._grid.setVerticalSpacing(10)
+
+        self.title_button = PoolHeaderButton(self)
         self.title_button.clicked.connect(self._activate)
-        self.title_button.setStyleSheet(
-            "QPushButton#gachaPoolTitle { text-align: left; border: none; background: transparent;"
-            " font-size: 14px; font-weight: 600; padding: 2px 0; }")
-        layout.addWidget(self.title_button)
-        metrics = QHBoxLayout()
-        metrics.setSpacing(18)
+        self._grid.addWidget(self.title_button, 0, 0)
+        type_text = pool_type_label(str(getattr(card, "pool_id", "")))
+        self.type_label = QLabel(type_text, self)
+        self.type_label.setObjectName("gachaPoolType")
+        self.type_label.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.type_label.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
+        self._has_type_label = bool(type_text)
+        if self._has_type_label:
+            self.type_label.setAccessibleName(_tr("卡池类型：", "Pool type: ") + type_text)
+        else:
+            # Unknown pools keep their real record name and statistics, but do
+            # not invent a family or expose an empty "Pool type:" label.
+            self.type_label.setAccessibleName("")
+            self.type_label.hide()
+
+        self.summary_row = QWidget(self)
+        self.summary_row.setObjectName("gachaPoolSummary")
+        summary_layout = QHBoxLayout(self.summary_row)
+        summary_layout.setContentsMargins(0, 0, 0, 0)
+        summary_layout.setSpacing(8)
         self.metric_value: dict[str, QLabel] = {}
         view = card.view
+        # Folded cards always describe the complete lifetime, never the selected range.
+        tiles = [("avg5", _tr("平均五星", "Avg 5★"), gi.format_average(view.avg5), False)]
         if card.has_up:
-            pairs = [("avgUp", _tr("平均 UP", "Average UP"), gi.format_average(view.average_up)),
-                     ("fiveRate", _tr("综合出率", "5★ rate"),
-                      (_number(view.avg5) + _tr(" 抽", " pulls")) if view.avg5 is not None else UNKNOWN)]
+            tiles.append(("avgUp", _tr("平均 UP", "Avg UP"), gi.format_average(view.average_up), True))
         else:
-            pairs = [("five", _tr("五星次数", "5★ count"), str(view.five_count)),
-                     ("four", _tr("四星次数", "4★ count"), str(view.four_count))]
-        for key, caption, value in pairs:
-            block = QVBoxLayout()
-            block.setSpacing(0)
-            caption_label = QLabel(caption, self)
-            caption_label.setObjectName("gachaPoolMetricCaption")
-            value_label = QLabel(value, self)
-            value_label.setObjectName("gachaPoolMetricValue")
-            block.addWidget(caption_label)
-            block.addWidget(value_label)
-            metrics.addLayout(block)
-            self.metric_value[key] = value_label
-        metrics.addStretch(1)
-        self.expand_label = QLabel(self)
-        self.expand_label.setObjectName("gachaPoolExpandHint")
-        metrics.addWidget(self.expand_label)
-        layout.addLayout(metrics)
+            tiles.append(("five", _tr("五星次数", "5★ count"), str(view.five_count), True))
+        for key, caption, value, featured in tiles:
+            tile = PoolMetricTile(key, caption, featured=featured, parent=self.summary_row)
+            tile.set_value(value)
+            summary_layout.addWidget(tile, 1)
+            self.metric_value[key] = tile.value_label
+            self._tiles.append(tile)
+        self.metric_label = self.metric_value["avg5"]
+        self._grid.addWidget(self.summary_row, 1, 0)
+
         self.recent_strip = QWidget(self)
         self.recent_strip.setObjectName("gachaRecentStrip")
         strip = QHBoxLayout(self.recent_strip)
         strip.setContentsMargins(0, 0, 0, 0)
         strip.setSpacing(6)
-        caption = QLabel(_tr("最近五星", "Recent 5★"), self.recent_strip)
-        caption.setObjectName("gachaRecentCaption")
-        strip.addWidget(caption)
+        self.recent_caption = QLabel(_tr("最近五星", "Recent 5★"), self.recent_strip)
+        self.recent_caption.setObjectName("gachaRecentCaption")
+        strip.addWidget(self.recent_caption)
         self.chips: list[LatestDrawChip] = []
         recent = latest_five_draws(card, 3)
         for draw in recent:
             chip = LatestDrawChip(draw, bridge, self.recent_strip)
-            chip.clicked.connect(self.characterClicked.emit)
+            chip.clicked.connect(self._activate)
             strip.addWidget(chip)
             self.chips.append(chip)
         if not recent:
-            empty = QLabel(_tr("暂无", "None yet"), self.recent_strip)
+            empty = QLabel(_tr("暂无记录", "No records yet"), self.recent_strip)
             empty.setObjectName("gachaRecentEmpty")
             strip.addWidget(empty)
         strip.addStretch(1)
-        layout.addWidget(self.recent_strip)
+        self._grid.addWidget(self.recent_strip, 2, 0)
+
         self.pity_label = QLabel(self)
         self.pity_label.setObjectName("gachaSilverCardPity")
         self.pity_label.setWordWrap(True)
-        layout.addWidget(self.pity_label)
-        self.metric_label = self.metric_value
-        self.update_content()
+        self._grid.addWidget(self.pity_label, 3, 0)
+        self._grid.setColumnStretch(0, 1)
 
+        theme.changed.connect(self._style)
+        self.update_content()
+        self._apply_layout()
+        self._style()
+
+    # -- content --------------------------------------------------------------
     def update_content(self) -> None:
         card = self.card
         count = card.view.total
-        self.title_button.setText(
-            f"{card.name}  {_tr('{n} 抽', '{n} pulls').format(n=count)}  {'▴' if self.expanded else '▾'}")
+        count_text = _tr("{n} 抽", "{n} pulls").format(n=gi.format_count(count))
+        self.title_button.setText(f"{card.name}  {count_text}")
+        self.title_button.set_content(str(card.name), count_text, self.expanded)
         self.title_button.setToolTip(_tr("卡池：", "Pool: ") + str(card.name) + f" · {count} {_tr('抽', 'pulls')}")
         self.title_button.setAccessibleName(
             f"{card.name}, {count} {_tr('抽', 'pulls')}, "
             + (_tr("已展开", "expanded") if self.expanded else _tr("已折叠", "collapsed")))
         self.pity_label.setText(pity_summary(card.full_view, has_up=card.has_up))
         self.pity_label.setToolTip(self.pity_label.text())
-        self.expand_label.setText(_tr("收起", "Collapse") if self.expanded else _tr("展开", "Expand"))
         self.recent_strip.setVisible(not self.expanded)
-        self._style()
 
     def _activate(self, *_args) -> None:
         self.clicked.emit(str(self.card.name))
 
     def set_selected(self, selected: bool) -> None:
-        self.selected = bool(selected)
+        selected = bool(selected)
+        if selected == self.selected:
+            return
+        self.selected = selected
         self.setProperty("selected", self.selected)
         self._style()
 
     def set_expanded(self, expanded: bool) -> None:
-        self.expanded = bool(expanded)
+        expanded = bool(expanded)
+        if expanded == self.expanded:
+            return
+        self.expanded = expanded
         self.setProperty("expanded", self.expanded)
         self.update_content()
+        self._apply_layout()
 
-    def _style(self) -> None:
-        accent = "#b79a55" if self.selected else "rgba(150,145,180,0.22)"
-        background = "rgba(183,154,85,0.08)" if self.selected else "transparent"
-        self.setStyleSheet(
-            f"QFrame#gachaSilverCard {{ border: 1px solid {accent}; border-radius: 9px; background: {background}; }}"
+    def set_expansion(self, widget: QWidget | None) -> None:
+        """Host the shared expansion widget in this card, or give it back."""
+        if widget is not None:
+            if self._expansion is not widget:
+                self._expansion = widget
+                widget.setParent(self)
+            self._apply_layout()
+            return
+        if self._expansion is not None:
+            old = self._expansion
+            self._expansion = None
+            home = self.expansion_home
+            if home is not None and old.parent() is not home:
+                old.hide()
+                old.setParent(home)
+            self._apply_layout()
+
+    def _apply_layout(self) -> None:
+        grid = self._grid
+        while grid.count():
+            grid.takeAt(0)
+        expanded = self.expanded
+        wide = expanded and self.width() >= POOL_HEADER_WIDE_MIN
+        self._wide = wide
+        for tile in self._tiles:
+            tile.set_inline(wide)
+        title = self.title_button
+        if not expanded:
+            grid.addWidget(title, 0, 0)
+            row = 1
+            if self._has_type_label:
+                grid.addWidget(self.type_label, row, 0, Qt.AlignmentFlag.AlignLeft)
+                row += 1
+            grid.addWidget(self.summary_row, row, 0)
+            grid.addWidget(self.recent_strip, row + 1, 0)
+            grid.addWidget(self.pity_label, row + 2, 0)
+            grid.setColumnStretch(0, 1)
+            grid.setColumnStretch(1, 0)
+            return
+        self.recent_strip.hide()
+        if wide:
+            grid.addWidget(title, 0, 0)
+            grid.addWidget(self.pity_label, 1, 0, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+            grid.addWidget(self.summary_row, 0, 1, 2, 1, Qt.AlignmentFlag.AlignVCenter)
+            row = 2
+            if self._has_type_label:
+                # A full-width row for the type pill keeps it clear of both
+                # header columns, so its English label never inflates the
+                # card's minimum width.
+                grid.addWidget(self.type_label, row, 0, 1, 2, Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+                row += 1
+            grid.setColumnStretch(0, 3)
+            grid.setColumnStretch(1, 2)
+            if self._expansion is not None:
+                grid.addWidget(self._expansion, row, 0, 1, 2)
+        else:
+            grid.addWidget(title, 0, 0)
+            row = 1
+            if self._has_type_label:
+                grid.addWidget(self.type_label, row, 0, Qt.AlignmentFlag.AlignLeft)
+                row += 1
+            grid.addWidget(self.summary_row, row, 0)
+            grid.addWidget(self.pity_label, row + 1, 0)
+            grid.setColumnStretch(0, 1)
+            grid.setColumnStretch(1, 0)
+            if self._expansion is not None:
+                grid.addWidget(self._expansion, row + 2, 0)
+
+    def _style(self, *_args) -> None:
+        palette = gacha_palette()
+        base = QColor(palette["surface"])
+        hover = QColor(palette["surface_raised"])
+        violet = QColor(palette["violet"])
+        selected = _blend(base, QColor(palette["violet_soft"]), 0.46)
+        expanded_bg = _blend(base, QColor(palette["gold_soft"]), 0.16)
+        hover_border = _blend(base, violet, 0.55)
+        plain_border = QColor(palette["border"])
+        badge_fg, badge_bg = pool_type_badge_colors(
+            getattr(self.card, "pool_id", ""), palette,
         )
+        if self.expanded:
+            background = expanded_bg
+            border = _blend(background, violet, 0.58)
+        elif self.selected:
+            background = selected
+            border = hover_border
+        elif self._hover:
+            background = hover
+            border = hover_border
+        else:
+            background = base
+            border = plain_border
+        self._base = background
+        secondary = palette["ink_secondary"]
+        self.setStyleSheet(
+            f"QFrame#gachaSilverCard {{ background: {background.name()}; border: 1px solid {border.name()}; border-radius: 16px; }}"
+            f" QLabel#gachaSilverCardPity {{ color: {secondary}; font-size: 12px; background: transparent; border: none; }}"
+            f" QLabel#gachaRecentCaption, QLabel#gachaRecentEmpty {{ color: {secondary}; font-size: 12px; background: transparent; border: none; }}"
+            f" QLabel#gachaPoolType {{ color: {badge_fg}; background: {badge_bg}; border: 1px solid {_blend(QColor(badge_bg), QColor(badge_fg), 0.22).name()}; border-radius: 8px; padding: 2px 8px; font-size: 11px; font-weight: 600; }}"
+            " QWidget#gachaRecentStrip, QWidget#gachaPoolSummary { background: transparent; }"
+        )
+        for tile in self._tiles:
+            tile.set_base(background)
+        self.title_button.set_base(background)
+        for chip in self.chips:
+            chip.apply_theme(background)
+
+    def enterEvent(self, event):  # noqa: N802 - Qt override
+        self._hover = True
+        self._style()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):  # noqa: N802 - Qt override
+        self._hover = False
+        self._style()
+        super().leaveEvent(event)
+
+    def resizeEvent(self, event):  # noqa: N802 - Qt override
+        super().resizeEvent(event)
+        wide = self.expanded and self.width() >= POOL_HEADER_WIDE_MIN
+        if wide != self._wide:
+            self._apply_layout()
 
     def mouseReleaseEvent(self, event):  # noqa: N802 - Qt override
         if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
             self.clicked.emit(str(self.card.name))
             event.accept()
             return
+        super().mouseReleaseEvent(event)
+
+
+class HistoryFocusOverlay(QWidget):
+    """Page-scoped modal layer that enlarges the *same* history view.
+
+    The header and list are temporarily moved into the dialog panel rather
+    than rebuilt, so the model, expanded rows, and current scroll offset are
+    preserved.  Closing puts those widgets back into the pool expansion and
+    restores keyboard focus to the zoom button.
+    """
+
+    closed = Signal()
+
+    def __init__(self, page: "GachaPage"):
+        super().__init__(page)
+        self.page = page
+        self.setObjectName("gachaHistoryOverlay")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(
+            "QWidget#gachaHistoryOverlay { background-color: rgba(10, 9, 18, 195); }"
+            f"QFrame#gachaHistoryFocusPanel {{ background-color: {OVERLAY_PANEL_COLOR};"
+            " border: 1px solid rgba(206, 180, 223, 0.34); border-radius: 15px; }"
+        )
+        self.panel = QFrame(self)
+        self.panel.setObjectName("gachaHistoryFocusPanel")
+        self.panel.setAccessibleName("")
+        layout = QVBoxLayout(self.panel)
+        layout.setContentsMargins(18, 14, 18, 14)
+        layout.setSpacing(10)
+        self._layout = layout
+        self.saved_scroll = 0
+        self._moved = False
+        self.hide()
+
+    @property
+    def is_open(self) -> bool:
+        return self._moved
+
+    def place(self) -> None:
+        """Cover the page and centre a 90vw / 920px panel with 46px margins."""
+        self.setGeometry(self.page.rect())
+        width = max(280, min(920, int(round(self.width() * 0.9))))
+        height = max(240, self.height() - 92)
+        x = max(0, (self.width() - width) // 2)
+        y = max(0, (self.height() - height) // 2)
+        self.panel.setGeometry(x, y, width, height)
+        self.panel.raise_()
+
+    def open(self) -> None:
+        if self._moved:
+            return
+        page = self.page
+        self.saved_scroll = page.history_view.verticalScrollBar().value()
+        page.history_panel_layout.removeWidget(page.history_header)
+        page.history_panel_layout.removeWidget(page.history_card)
+        self._layout.addWidget(page.history_header)
+        self._layout.addWidget(page.history_card, 1)
+        page.history_header.show()
+        page.history_card.show()
+        page.history_view.setProperty("focusMode", True)
+        page.history_view.setStyleSheet(
+            "QListView { background: transparent; border: none; outline: none; font-size: 14px; }"
+        )
+        page.history_zoom_button.setText(_tr("收起记录", "Collapse"))
+        page.history_zoom_button.setAccessibleName(_tr("收起抽卡记录", "Collapse pull history"))
+        page.history_zoom_button.setChecked(True)
+        title = page._card()
+        name = str(title.name) if title is not None else ""
+        page.history_title.setText(
+            _tr("{name} · 抽卡记录", "{name} · Pull history").format(name=name)
+        )
+        self.panel.setAccessibleName(_tr("{name}抽卡记录", "{name} pull history").format(name=name))
+        self._moved = True
+        page._style_pool_panels(force=True)
+        self.place()
+        self.show()
+        self.raise_()
+        for widget in (page.history_view, page.history_view.viewport(), page.history_zoom_button,
+                       page.history_five_button, page.history_all_button):
+            widget.installEventFilter(self)
+        page.history_view.setFocus(Qt.FocusReason.OtherFocusReason)
+        QTimer.singleShot(0, self._restore_open_scroll)
+
+    def _restore_open_scroll(self) -> None:
+        if not self._moved:
+            return
+        bar = self.page.history_view.verticalScrollBar()
+        bar.setValue(min(self.saved_scroll, bar.maximum()))
+
+    def close(self) -> None:
+        if not self._moved:
+            return
+        page = self.page
+        for widget in (page.history_view, page.history_view.viewport(), page.history_zoom_button,
+                       page.history_five_button, page.history_all_button):
+            widget.removeEventFilter(self)
+        self._layout.removeWidget(page.history_header)
+        self._layout.removeWidget(page.history_card)
+        page.history_header.setParent(page.history_panel)
+        page.history_card.setParent(page.history_panel)
+        page.history_panel_layout.addWidget(page.history_header)
+        page.history_panel_layout.addWidget(page.history_card, 1)
+        page.history_header.show()
+        page.history_card.show()
+        page.history_view.setProperty("focusMode", False)
+        page.history_view.setStyleSheet(
+            "QListView { background: transparent; border: none; outline: none; }"
+        )
+        page.history_zoom_button.setText(_tr("放大记录", "Zoom in"))
+        page.history_zoom_button.setAccessibleName(_tr("放大抽卡记录", "Enlarge pull history"))
+        page.history_zoom_button.setChecked(False)
+        page.history_title.setText(_tr("抽卡记录", "Pull history"))
+        self._moved = False
+        page._style_pool_panels(force=True)
+        self.hide()
+        page.history_zoom_button.setFocus(Qt.FocusReason.OtherFocusReason)
+        saved = self.saved_scroll
+        QTimer.singleShot(0, lambda: page.history_view.verticalScrollBar().setValue(
+            min(saved, page.history_view.verticalScrollBar().maximum())
+        ))
+        self.closed.emit()
+
+    def focusables(self) -> list[QWidget]:
+        page = self.page
+        return [page.history_five_button, page.history_all_button,
+                page.history_zoom_button, page.history_view]
+
+    def eventFilter(self, watched, event):  # noqa: N802 - Qt override
+        if self._moved and event.type() == QEvent.Type.KeyPress:
+            key = event.key()
+            if key == Qt.Key.Key_Escape:
+                self.close()
+                return True
+            if key in (Qt.Key.Key_Tab, Qt.Key.Key_Backtab):
+                widgets = self.focusables()
+                current = QApplication.focusWidget()
+                try:
+                    index = widgets.index(current)
+                except ValueError:
+                    index = len(widgets) - 1
+                delta = -1 if key == Qt.Key.Key_Backtab or bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier) else 1
+                widgets[(index + delta) % len(widgets)].setFocus(Qt.FocusReason.TabFocusReason)
+                event.accept()
+                return True
+        return super().eventFilter(watched, event)
+
+    def keyPressEvent(self, event):  # noqa: N802 - Qt override
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def mouseReleaseEvent(self, event):  # noqa: N802 - Qt override
+        if event.button() == Qt.MouseButton.LeftButton:
+            local = self.panel.mapFrom(self, event.position().toPoint())
+            if not self.panel.rect().contains(local):
+                self.close()
+                event.accept()
+                return
         super().mouseReleaseEvent(event)
 
 
@@ -484,7 +1034,7 @@ class GachaPage(CustomTab):
         self.art_bridge = art_bridge
         if self.art_bridge is None:
             try:
-                self.art_bridge = GachaArtBridge(GachaArtStore(), self, online=self.preferences.art_network)
+                self.art_bridge = GachaArtBridge(None, self, online=bool(self.preferences.art_network))
             except Exception:
                 # Artwork is optional; record analysis must work without cache access.
                 self.art_bridge = None
@@ -502,6 +1052,11 @@ class GachaPage(CustomTab):
         self._has_exportable = False
         self._last_rendered_uid: str | None = None
         self._building_cards = False
+        self._pool_motion_token = 0
+        self._pool_motion_timers: list[QTimer] = []
+        self._pool_motion_callbacks: dict[QTimer, Callable[[], None]] = {}
+        self._pool_anim_groups: list[QAbstractAnimation] = []
+        self._pool_effects: dict[QWidget, QGraphicsOpacityEffect] = {}
         self._range_state = gi.apply_range(None, "all", today=gi.today_shanghai())
         self._history_mode_by_pool: dict[str, str] = {}
         self._build_ui()
@@ -512,35 +1067,31 @@ class GachaPage(CustomTab):
 
     # -- construction ---------------------------------------------------------
     def _build_ui(self) -> None:
-        self.content = QWidget(self.view)
+        self.content = _GachaPaperSurface(self.view)
         self.content.setObjectName("gachaContent")
         self.content.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.vBoxLayout.addWidget(self.content, 1)
         root = QVBoxLayout(self.content)
         root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(12)
+        root.setSpacing(10)
 
         self.hero = GachaHero(
-            _tr("星轨回望", "Starfall Retrospective"),
+            _tr("星轨回望", "Starlit Reckoning"),
             _tr(
-                "从《白银之城》国服客户端读取「破幕记录」，或导入 NekoGame / UIGF 风格的 JSON。"
-                "回望已发生的历史，探索卡池节奏、出货分布与参考概率；预估值基于记录或公开参考，不是官方承诺。"
-                "抽卡记录只留在本机，同步只在你点击后开始，本页不会操作游戏。",
-                "Reads Break Records from the signed-in China mainland Windows client or imports "
-                "NekoGame / UIGF-style JSON. Explore pool rhythm, drop distributions and reference odds; "
-                "estimates come from your records or public references, not official promises. Records "
-                "stay on this PC, syncing starts only on your click, and this page never controls the game.",
+                "每一抽，都是通往星海的轨迹。细读你的卡池记录、运气起伏与保底脉络。",
+                "Every pull traces a path across the stars. Revisit your banners, luck and pity at a glance.",
             ),
             self.content,
         )
+        self.hero.setObjectName("gachaHero")
         root.addWidget(self.hero)
 
         controls = Card(self.content)
         self.controls = controls
         controls.setObjectName("gachaControlsCard")
         controls_layout = QVBoxLayout(controls)
-        controls_layout.setContentsMargins(14, 11, 14, 11)
-        controls_layout.setSpacing(8)
+        controls_layout.setContentsMargins(14, 10, 14, 10)
+        controls_layout.setSpacing(6)
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(8)
@@ -552,13 +1103,18 @@ class GachaPage(CustomTab):
         bar.addWidget(self.account_box, 1)
         self.refresh_button = QToolButton(controls)
         self.refresh_button.setObjectName("gachaRefresh")
-        self.refresh_button.setText(_tr("刷新", "Refresh"))
-        self.refresh_button.setToolTip(_tr("重新读取本机记录", "Reload local records"))
-        self.refresh_button.clicked.connect(self.refresh)
+        self.refresh_button.setText(_tr("刷新数据", "Refresh"))
+        self.refresh_button.setToolTip(_tr("同步官方记录并重新读取本机记录", "Sync official records and reload local data"))
+        # Upstream's refresh control fetches fresh official records; keeping
+        # the local reload in refresh() is only the rendering path used after
+        # sync/import/removal and by tests.
+        self.refresh_button.clicked.connect(self.start_sync)
         bar.addWidget(self.refresh_button)
         self.settings_button = QToolButton(controls)
         self.settings_button.setObjectName("gachaSettings")
-        self.settings_button.setText(_tr("显示设置", "Display") + " ▾")
+        # Let Qt draw the InstantPopup indicator: appending a "▾" glyph as well
+        # produced a second, clipped arrow at the right edge of the button.
+        self.settings_button.setText(_tr("显示设置", "Display"))
         self.settings_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(self.settings_button)
         menu.setObjectName("gachaSettingsMenu")
@@ -590,30 +1146,8 @@ class GachaPage(CustomTab):
         menu.addAction(self.remove_action)
         self.settings_button.setMenu(menu)
         bar.addWidget(self.settings_button)
-        self.sync_button = Button(_tr("同步官方记录", "Sync official records"), parent=controls)
-        self.sync_button.setObjectName("gachaSync")
-        self.sync_button.clicked.connect(self.start_sync)
-        self.import_button = Button(_tr("导入 JSON", "Import JSON"), parent=controls)
-        self.import_button.setObjectName("gachaImport")
-        self.import_button.clicked.connect(self.import_records)
-        self.export_button = Button(_tr("导出 JSON", "Export JSON"), parent=controls)
-        self.export_button.setObjectName("gachaExport")
-        self.export_button.clicked.connect(self.export_records)
-        self.remove_button = Button(_tr("删除本机记录", "Delete local records"), parent=controls)
-        self.remove_button.setObjectName("gachaRemove")
-        self.remove_button.clicked.connect(self.remove_records)
+        self._style_top_buttons()
         controls_layout.addLayout(bar)
-        self._action_buttons = (
-            self.sync_button, self.import_button, self.export_button, self.remove_button,
-        )
-        self.actions_grid = QGridLayout()
-        self.actions_grid.setContentsMargins(0, 0, 0, 0)
-        self.actions_grid.setHorizontalSpacing(8)
-        self.actions_grid.setVerticalSpacing(8)
-        for column, button in enumerate(self._action_buttons):
-            self.actions_grid.addWidget(button, 0, column)
-            self.actions_grid.setColumnStretch(column, 1)
-        controls_layout.addLayout(self.actions_grid)
 
         self.status = Label(
             _tr(
@@ -669,10 +1203,10 @@ class GachaPage(CustomTab):
         self.pools_header = QWidget(self.content)
         self.pools_header.setObjectName("gachaPoolsHeader")
         header_layout = QHBoxLayout(self.pools_header)
-        header_layout.setContentsMargins(0, 4, 0, 0)
+        header_layout.setContentsMargins(0, 2, 0, 0)
         self.pools_title = Label(_tr("卡池一览", "Pool overview"), "secondary", self.pools_header)
         header_layout.addWidget(self.pools_title)
-        self.pools_caption = Label(_tr("点击切换卡池 · 生涯统计不受区间筛选影响", "Select a pool · lifetime metrics ignore the range filter"),
+        self.pools_caption = Label(_tr("点击展开卡池 · 卡片指标按所选时间范围重算", "Select a pool · card metrics follow the selected range"),
                                    "caption", self.pools_header)
         self.pools_caption.setWordWrap(True)
         header_layout.addWidget(self.pools_caption, 1)
@@ -683,9 +1217,17 @@ class GachaPage(CustomTab):
         self.pool_card.setObjectName("gachaSilverPools")
         self.pool_grid = QGridLayout(self.pool_card)
         self.pool_grid.setContentsMargins(0, 0, 0, 0)
-        self.pool_grid.setHorizontalSpacing(10)
-        self.pool_grid.setVerticalSpacing(8)
+        self.pool_grid.setHorizontalSpacing(12)
+        self.pool_grid.setVerticalSpacing(12)
         root.addWidget(self.pool_card)
+
+        self.pool_nav = QWidget(self.content)
+        self.pool_nav.setObjectName("gachaPoolNav")
+        self._pool_nav_layout = QHBoxLayout(self.pool_nav)
+        self._pool_nav_layout.setContentsMargins(8, 0, 8, 0)
+        self._pool_nav_layout.setSpacing(6)
+        self.pool_nav.hide()
+        root.addWidget(self.pool_nav)
 
         self.analysis_grid = QGridLayout()
         self.analysis_grid.setSpacing(10)
@@ -697,27 +1239,6 @@ class GachaPage(CustomTab):
         self.analysis_grid.setColumnStretch(1, 1)
         root.addLayout(self.analysis_grid)
 
-        self.pool_detail = Card(self.content)
-        self.pool_detail.setObjectName("gachaSilverPoolDetail")
-        detail_layout = QVBoxLayout(self.pool_detail)
-        detail_layout.setContentsMargins(14, 10, 14, 10)
-        detail_layout.setSpacing(4)
-        detail_top = QHBoxLayout()
-        self.pool_detail_title = Label("", "secondary", self.pool_detail)
-        self.pool_detail_title.setObjectName("gachaPoolDetailTitle")
-        detail_top.addWidget(self.pool_detail_title, 1)
-        self.pool_detail_count = Label("", "caption", self.pool_detail)
-        self.pool_detail_count.setObjectName("gachaPoolDetailCount")
-        detail_top.addWidget(self.pool_detail_count)
-        detail_layout.addLayout(detail_top)
-        self.pool_pity = Label("", "secondary", self.pool_detail, word_wrap=True)
-        self.pool_pity.setObjectName("gachaPoolPity")
-        detail_layout.addWidget(self.pool_pity)
-        self.pool_breakdown = Label("", "caption", self.pool_detail, word_wrap=True)
-        self.pool_breakdown.setObjectName("gachaPoolBreakdown")
-        detail_layout.addWidget(self.pool_breakdown)
-        root.addWidget(self.pool_detail)
-
         self.odds_host = QWidget(self.content)
         self.odds_host.setObjectName("gachaOddsHost")
         self._odds_layout = QVBoxLayout(self.odds_host)
@@ -728,32 +1249,41 @@ class GachaPage(CustomTab):
         self.history_header = QWidget(self.content)
         self.history_header.setObjectName("gachaHistoryHeader")
         history_head_layout = QHBoxLayout(self.history_header)
-        history_head_layout.setContentsMargins(0, 4, 0, 0)
+        history_head_layout.setContentsMargins(0, 0, 0, 0)
         history_head_layout.setSpacing(8)
-        history_title = Label(_tr("抽卡记录", "Pull history"), "secondary", self.history_header)
-        history_head_layout.addWidget(history_title)
+        self.history_title = Label(_tr("抽卡记录", "Pull history"), "secondary", self.history_header)
+        history_head_layout.addWidget(self.history_title)
         history_head_layout.addStretch(1)
-        self.history_all_button = QPushButton(_tr("全部", "All"), self.history_header)
-        self.history_all_button.setObjectName("gachaHistoryModeAll")
-        self.history_all_button.setCheckable(True)
-        self.history_all_button.setChecked(True)
-        self.history_five_button = QPushButton(_tr("仅五星", "5★ only"), self.history_header)
+        self.history_five_button = QPushButton(_tr("五星记录", "5★"), self.history_header)
         self.history_five_button.setObjectName("gachaHistoryModeTop")
+        self.history_five_button.setAccessibleName(_tr("仅显示五星记录", "Show five-star records only"))
         self.history_five_button.setCheckable(True)
+        self.history_five_button.setChecked(True)
+        self.history_all_button = QPushButton(_tr("全部记录", "All"), self.history_header)
+        self.history_all_button.setObjectName("gachaHistoryModeAll")
+        self.history_all_button.setAccessibleName(_tr("显示全部记录", "Show all records"))
+        self.history_all_button.setCheckable(True)
         self.history_all_button.clicked.connect(lambda: self._set_history_mode("all"))
         self.history_five_button.clicked.connect(lambda: self._set_history_mode("top"))
         history_head_layout.addWidget(self.history_all_button)
         history_head_layout.addWidget(self.history_five_button)
+        self.history_zoom_button = QPushButton(_tr("放大记录", "Zoom in"), self.history_header)
+        self.history_zoom_button.setObjectName("gachaHistoryZoom")
+        self.history_zoom_button.setCheckable(True)
+        self.history_zoom_button.setAccessibleName(_tr("放大抽卡记录", "Enlarge pull history"))
+        self.history_zoom_button.clicked.connect(self._toggle_history_focus)
+        history_head_layout.addWidget(self.history_zoom_button)
         self.events_header = self.history_header
         root.addWidget(self.history_header)
 
         self.history_card = Card(self.content)
         self.history_card.setObjectName("gachaHistoryCard")
+        self.history_card.setStyleSheet("QWidget#gachaHistoryCard { background: transparent; border: none; }")
         history_card_layout = QVBoxLayout(self.history_card)
-        history_card_layout.setContentsMargins(10, 8, 10, 8)
+        history_card_layout.setContentsMargins(2, 0, 2, 0)
         self.history_view = GachaHistoryView(self.history_card, bridge=self.art_bridge)
         self.history_view.setMinimumHeight(340)
-        self.history_view.set_mode("all")
+        self.history_view.set_mode("top")
         history_card_layout.addWidget(self.history_view)
         self.event_card = self.history_card
         root.addWidget(self.history_card)
@@ -761,12 +1291,18 @@ class GachaPage(CustomTab):
         self.expansion = QWidget(self.content)
         self.expansion.setObjectName("gachaPoolExpansion")
         self.expansion_layout = QVBoxLayout(self.expansion)
-        self.expansion_layout.setContentsMargins(0, 0, 0, 4)
+        self.expansion_layout.setContentsMargins(0, 10, 0, 0)
         self.expansion_layout.setSpacing(10)
         root.removeItem(self.analysis_grid)
         self.analysis_grid.removeWidget(self.rating_panel)
         self.analysis_grid.removeWidget(self.trend_panel)
-        self.insight_tabs = QWidget(self.expansion)
+        # Left column of the expanded card: analytical tabs and their pages.
+        self.analytics_panel = QFrame(self.expansion)
+        self.analytics_panel.setObjectName("gachaPoolAnalytics")
+        analytics_layout = QVBoxLayout(self.analytics_panel)
+        analytics_layout.setContentsMargins(10, 8, 10, 8)
+        analytics_layout.setSpacing(8)
+        self.insight_tabs = QWidget(self.analytics_panel)
         self.insight_tabs.setObjectName("gachaInsightTabs")
         tabs_layout = QVBoxLayout(self.insight_tabs)
         tabs_layout.setContentsMargins(0, 0, 0, 0)
@@ -797,6 +1333,10 @@ class GachaPage(CustomTab):
         tabs_layout.addLayout(row)
         self.insight_stack = QStackedWidget(self.insight_tabs)
         self.insight_stack.setObjectName("gachaInsightStack")
+        # Hidden stack pages (the forecast panel is the widest one) must not
+        # dictate the expanded card's minimum width; the visible page still
+        # fills the whole column.
+        self.insight_stack.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         for mode, panel in (("score", self.rating_panel), ("trend", self.trend_panel),
                             ("odds", self.odds_host)):
             page = QWidget(self.insight_stack)
@@ -808,29 +1348,40 @@ class GachaPage(CustomTab):
             self.insight_stack.addWidget(page)
             self._insight_pages[mode] = page
             self._insight_page_layouts[mode] = page_layout
-        tabs_layout.addWidget(self.insight_stack)
-        self.expansion_layout.addWidget(self.insight_tabs)
-        self.expansion_layout.addWidget(self.pool_detail)
+        tabs_layout.addWidget(self.insight_stack, 1)
+        analytics_layout.addWidget(self.insight_tabs, 1)
+        # Right column of the expanded card: pull history list and its header.
+        self.history_panel = QFrame(self.expansion)
+        self.history_panel.setObjectName("gachaPoolHistory")
+        self.history_panel_layout = QVBoxLayout(self.history_panel)
+        self.history_panel_layout.setContentsMargins(10, 8, 10, 8)
+        self.history_panel_layout.setSpacing(8)
         for widget in (self.history_header, self.history_card):
             root.removeWidget(widget)
-            self.expansion_layout.addWidget(widget)
+            widget.setParent(self.history_panel)
+        self.history_panel_layout.addWidget(self.history_header)
+        self.history_panel_layout.addWidget(self.history_card, 1)
+        self.expansion_layout.addWidget(self.analytics_panel)
+        self.expansion_layout.addWidget(self.history_panel)
         root.removeWidget(self.odds_host)
         self.insight_mode = "score"
         self._insight_by_pool: dict[str, str] = {}
         self.set_insight("score", remember=False)
         self.expansion.hide()
+        self._history_overlay = HistoryFocusOverlay(self)
+        theme.changed.connect(self._on_theme_changed)
 
         self.footnote = Label(
             _tr(
                 "「出金间隔」按卡池内每抽累计，出五星后归零；限定 UP 卡池的 UP 间隔只在抽到 UP 五星后归零，并显示与上次五星的间隔。"
                 "首演池满 50 抽后不再累计。显示「≥」表示记录起点未知，真实垫抽可能更高；记录矛盾时只提示异常，不给出垫抽结论。"
-                "卡池折叠指标始终按完整生涯记录计算，区间筛选只影响总览、评级、趋势与记录列表。出货概率为参考模型或个人拟合估算，并非官方数据；"
+                "卡池总数、最近五星与折叠/展开指标按所选时间范围重算；保底进度与全量保底文案仍按完整生涯记录计算。出货概率为参考模型或个人拟合估算，并非官方数据；"
                 "折算按 160 反应釜晶体 / 抽的 1.0 口径，仅作参考。",
                 "Pulls-per-5★ counts every pull in a pool and resets on any 5★; UP intervals reset only on an UP 5★ "
                 "and the gap since any 5★ is shown too. The 50-pull debut pool stops at its limit. ≥ marks unknown "
                 "earlier history, so real pity may be higher; contradictory records are flagged instead of concluding pity. "
-                "Pool cards always use the complete lifetime history; the range filter only affects overview, rating, "
-                "trends and the history list. Drop odds are reference or personal-fit estimates, not official data; "
+                "Pool totals, recent 5★ chips and folded/expanded metrics follow the selected range; pity progress "
+                "and lifetime pity text always use the complete history. Drop odds are reference or personal-fit estimates, not official data; "
                 "crystal conversion uses the 160-per-pull 1.0 baseline for reference only.",
             ),
             "caption", self.content, word_wrap=True,
@@ -838,7 +1389,9 @@ class GachaPage(CustomTab):
         self.footnote.setObjectName("gachaFootnote")
         self.footnote.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         root.addWidget(self.footnote)
+        root.addStretch(1)
         self._data_widgets = (self.range_bar, self.overview, self.pools_header, self.pool_card, self.footnote)
+        self._style_page_surface()
 
     # -- range / breakdown ----------------------------------------------------
     def _load_range_preference(self) -> None:
@@ -891,23 +1444,44 @@ class GachaPage(CustomTab):
         self._apply_range()
 
     def _set_art_network(self, enabled: bool) -> None:
-        self.preferences.set_art_network(bool(enabled))
+        enabled = bool(enabled)
         if self.art_bridge is None or isinstance(self.art_bridge, GachaArtBridge):
             old = self.art_bridge
             if old is not None:
                 old.close()
             try:
-                self.art_bridge = GachaArtBridge(GachaArtStore(), self, online=bool(enabled))
+                self.art_bridge = GachaArtBridge(None, self, online=enabled)
             except Exception:
                 self.art_bridge = None
+            self.history_view.set_bridge(self.art_bridge)
+            # bridge 的 store 是唯一事实来源：开关与偏好跟随实际生效的 allow_network。
+            actual = bool(getattr(getattr(self.art_bridge, "store", None), "allow_network", False))
+            self.preferences.set_art_network(actual)
+            if self.art_network_action.isChecked() != actual:
+                self.art_network_action.blockSignals(True)
+                self.art_network_action.setChecked(actual)
+                self.art_network_action.blockSignals(False)
             if self._loaded:
                 self._apply_range()
+        else:
+            # 注入的自定义 bridge 由注入方决定网络策略，这里只记录偏好。
+            self.preferences.set_art_network(enabled)
 
     def _set_reduced_motion(self, enabled: bool) -> None:
         self.preferences.set_reduced_motion(bool(enabled))
         self.content.setProperty("reducedMotion", bool(enabled))
         self.history_view.setProperty("reducedMotion", bool(enabled))
         self.history_view.viewport().update()
+        if enabled and getattr(self, "_pool_cards", None):
+            self._clear_pool_motion()
+            for card in self._pool_cards:
+                if self._expanded_pool is not None and str(card.card.name) != self._expanded_pool:
+                    card.hide()
+                    card.resize(0, 0)
+                else:
+                    card.show()
+            self._arrange_pool_cards(force=True)
+            self._refresh_pool_layout()
 
     def _apply_range(self) -> None:
         if self._building_cards:
@@ -918,7 +1492,9 @@ class GachaPage(CustomTab):
             active = state.active if state is not None and state.active.valid else gi.DateRange()
             start, end = active.start, active.end
             cards = gi.build_silver_cards(self._records, start, end)
-            self._all_cards = [card for card in cards if card.view.total > 0]
+            # 与上游一致：范围内 0 抽的卡池仍保留卡片（0 抽 / — / 暂无记录 / 保底取全量），
+            # 不因所选区间没有记录而隐藏整个卡池。
+            self._all_cards = list(cards)
             visible = [card for card in self._all_cards if not self.preferences.is_hidden(str(card.name))]
             self._cards = visible
             self._card_by_name = {str(card.name): card for card in visible}
@@ -939,10 +1515,12 @@ class GachaPage(CustomTab):
             self._building_cards = False
 
     def _render_pool_cards(self, cards) -> None:
+        self._clear_pool_motion()
         while self.pool_grid.count():
             item = self.pool_grid.takeAt(0)
             widget = item.widget()
             if isinstance(widget, SilverPoolCard):
+                widget.set_expansion(None)
                 widget.hide()
                 widget.deleteLater()
         self._pool_cards = []
@@ -955,25 +1533,362 @@ class GachaPage(CustomTab):
                 card, selected=name == self._selected_pool, expanded=name == self._expanded_pool,
                 bridge=self.art_bridge, parent=self.pool_card)
             widget.clicked.connect(self._select_pool)
-            widget.characterClicked.connect(self._open_character)
             self._pool_cards.append(widget)
         self.pool_card.setVisible(bool(cards))
         self.pools_header.setVisible(bool(cards))
+        self._host_expansion()
         self._arrange_pool_cards(force=True)
+        if self._expanded_pool is not None:
+            for widget in self._pool_cards:
+                if str(widget.card.name) != self._expanded_pool:
+                    self._drop_pool_opacity(widget)
+                    widget.hide()
+                    widget.resize(0, 0)
+        self._render_pool_nav()
         if not cards:
             self.expansion.hide()
+
+    def _host_expansion(self) -> None:
+        """Move the shared analytics/history expansion into the expanded card."""
+        cards = getattr(self, "_pool_cards", [])
+        target = next((w for w in cards if w.expanded and str(w.card.name) == self._expanded_pool), None)
+        for widget in cards:
+            # The parking spot is the page content, never the expansion itself:
+            # while hosted, the expansion is a child of one of these cards and
+            # re-parenting a widget under its own descendant corrupts Qt's
+            # child list (the UI thread never returns from setParent).
+            widget.expansion_home = self.content
+            if widget is not target:
+                widget.set_expansion(None)
+        if target is not None:
+            target.set_expansion(self.expansion)
+        else:
+            self.expansion.hide()
+            self.expansion.setParent(self.content)
+
+    # -- pool focus motion ----------------------------------------------------
+    POOL_FADE_OUT_MS = 95
+    POOL_FOCUS_DELAY_MS = 55
+    POOL_REVEAL_MS = 145
+    POOL_RETURN_DELAY_MS = 35
+    POOL_RETURN_MS = 155
+
+    def _pool_motion_live(self, token: int, *targets: QWidget) -> bool:
+        """Whether a deferred animation still owns live Qt objects on this page."""
+        if not isValid(self) or token != self._pool_motion_token:
+            return False
+        return all(target is not None and isValid(target) for target in targets)
+
+    def _schedule_pool_motion(self, delay: int, callback: Callable[[], None]) -> None:
+        """Delay a launch on a timer owned by the page so teardown can cancel it."""
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(self._on_pool_motion_timeout)
+        self._pool_motion_timers.append(timer)
+        self._pool_motion_callbacks[timer] = callback
+        timer.start(max(0, int(delay)))
+
+    def _on_pool_motion_timeout(self) -> None:
+        timer = self.sender()
+        if not isinstance(timer, QTimer):
+            return
+        if timer in self._pool_motion_timers:
+            self._pool_motion_timers.remove(timer)
+        callback = self._pool_motion_callbacks.pop(timer, None)
+        if isValid(timer):
+            timer.deleteLater()
+        if callback is not None:
+            # Deliberately not caught: real errors inside animation callbacks
+            # must stay visible instead of being mistaken for teardown noise.
+            callback()
+
+    def _clear_pool_motion(self) -> None:
+        """Stop pending fades and delayed launches, restoring normal paint state."""
+        self._pool_motion_token = int(getattr(self, "_pool_motion_token", 0)) + 1
+        for timer in list(getattr(self, "_pool_motion_timers", [])):
+            if isValid(timer):
+                timer.stop()
+                timer.deleteLater()
+        self._pool_motion_timers = []
+        self._pool_motion_callbacks = {}
+        for animation in list(getattr(self, "_pool_anim_groups", [])):
+            if isValid(animation):
+                animation.stop()
+                animation.deleteLater()
+        self._pool_anim_groups = []
+        for widget in list(getattr(self, "_pool_effects", {})):
+            if isValid(widget):
+                widget.setGraphicsEffect(None)
+                widget.setMaximumHeight(QWIDGETSIZE_MAX)
+        self._pool_effects = {}
+        expansion = getattr(self, "expansion", None)
+        if expansion is not None and isValid(expansion):
+            expansion.setGraphicsEffect(None)
+            expansion.setMaximumHeight(QWIDGETSIZE_MAX)
+
+    def _pool_opacity(self, widget: QWidget) -> QGraphicsOpacityEffect:
+        effect = self._pool_effects.get(widget)
+        if effect is None:
+            effect = QGraphicsOpacityEffect(widget)
+            effect.setOpacity(1.0)
+            widget.setGraphicsEffect(effect)
+            self._pool_effects[widget] = effect
+        return effect
+
+    def _drop_pool_opacity(self, widget: QWidget) -> None:
+        self._pool_effects.pop(widget, None)
+        if not isValid(widget):
+            return
+        widget.setMaximumHeight(QWIDGETSIZE_MAX)
+        widget.setGraphicsEffect(None)
+
+    def _refresh_pool_layout(self) -> None:
+        """Recompute the card grid immediately after a focus animation ends."""
+        parent = self.expansion.parentWidget()
+        if isinstance(parent, SilverPoolCard) and parent.expanded:
+            # The expansion was clamped to zero height for the reveal.  Qt can
+            # retain that size hint in the card's grid after maximumHeight is
+            # restored, so rebuild the card layout before measuring the row.
+            parent._apply_layout()
+        widgets = [self.expansion]
+        if parent is not None:
+            widgets.insert(0, parent)
+        widgets.append(self.pool_card)
+        for widget in widgets:
+            widget_layout = widget.layout()
+            if widget_layout is not None:
+                widget_layout.invalidate()
+                widget_layout.activate()
+            widget.updateGeometry()
+        # Re-add the cards only after the expanded card's fresh size hint is
+        # available, so the outer grid cannot keep the collapsed row height.
+        self._arrange_pool_cards(force=True)
+        self.pool_grid.invalidate()
+        self.pool_grid.activate()
+        self.pool_card.updateGeometry()
+        layout = self.content.layout()
+        if layout is not None:
+            layout.invalidate()
+            layout.activate()
+        self.content.updateGeometry()
+
+    def _start_pool_group(self, group: QParallelAnimationGroup) -> None:
+        if group.animationCount() == 0:
+            group.deleteLater()
+            return
+        self._pool_anim_groups.append(group)
+
+        def finished() -> None:
+            if group in self._pool_anim_groups:
+                self._pool_anim_groups.remove(group)
+            group.deleteLater()
+
+        group.finished.connect(finished)
+        group.start()
+
+    def _fade_out_pool_cards(self, cards: list, token: int) -> None:
+        if not self._pool_motion_live(token, *cards):
+            return
+        group = QParallelAnimationGroup(self)
+        for card in cards:
+            if not card.isVisible():
+                continue
+            effect = self._pool_opacity(card)
+            effect.setOpacity(1.0)
+            fade = QPropertyAnimation(effect, b"opacity", group)
+            fade.setDuration(self.POOL_FADE_OUT_MS)
+            fade.setStartValue(1.0)
+            fade.setEndValue(0.0)
+            fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+            group.addAnimation(fade)
+            fold = QPropertyAnimation(card, b"maximumHeight", group)
+            fold.setDuration(self.POOL_FADE_OUT_MS)
+            fold.setStartValue(max(0, card.height()))
+            fold.setEndValue(0)
+            fold.setEasingCurve(QEasingCurve.Type.InOutCubic)
+            group.addAnimation(fold)
+
+        def done() -> None:
+            if not self._pool_motion_live(token, *cards):
+                return
+            for card in cards:
+                self._drop_pool_opacity(card)
+                card.hide()
+                # Hidden widgets are ignored by Qt layouts and keep their old
+                # (possibly full-row expanded) width across later page resizes.
+                card.resize(0, 0)
+            self._arrange_pool_cards(force=True)
+            self._refresh_pool_layout()
+
+        group.finished.connect(done)
+        self._start_pool_group(group)
+
+    def _hold_cards_for_return(self, cards: list) -> dict:
+        heights = {}
+        self.pool_grid.activate()
+        self.pool_card.updateGeometry()
+        for card in cards:
+            heights[card] = max(160, card.sizeHint().height())
+            self._pool_opacity(card).setOpacity(0.0)
+            card.setMaximumHeight(0)
+        return heights
+
+    def _reveal_pool_cards(self, heights: dict, token: int, delay: int) -> None:
+        def launch() -> None:
+            if not self._pool_motion_live(token, *heights):
+                return
+            group = QParallelAnimationGroup(self)
+            for card, natural in heights.items():
+                if card not in self._pool_cards:
+                    continue
+                effect = self._pool_opacity(card)
+                fade = QPropertyAnimation(effect, b"opacity", group)
+                fade.setDuration(self.POOL_RETURN_MS)
+                fade.setStartValue(0.0)
+                fade.setEndValue(1.0)
+                fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+                group.addAnimation(fade)
+                unfold = QPropertyAnimation(card, b"maximumHeight", group)
+                unfold.setDuration(self.POOL_RETURN_MS)
+                unfold.setStartValue(0)
+                unfold.setEndValue(int(natural))
+                unfold.setEasingCurve(QEasingCurve.Type.OutCubic)
+                group.addAnimation(unfold)
+
+            def done() -> None:
+                if not self._pool_motion_live(token, *heights):
+                    return
+                for card in heights:
+                    self._drop_pool_opacity(card)
+                self._arrange_pool_cards(force=True)
+                self._refresh_pool_layout()
+
+            group.finished.connect(done)
+            self._start_pool_group(group)
+
+        self._schedule_pool_motion(max(0, int(delay)), launch)
+
+    def _reveal_focus_expansion(self, token: int) -> None:
+        expansion = self.expansion
+        if not expansion.isVisible():
+            return
+        natural = max(180, expansion.sizeHint().height())
+        self._pool_opacity(expansion).setOpacity(0.0)
+        expansion.setMaximumHeight(0)
+
+        def launch() -> None:
+            if not self._pool_motion_live(token, expansion) or not expansion.isVisible():
+                return
+            group = QParallelAnimationGroup(self)
+            effect = self._pool_opacity(expansion)
+            fade = QPropertyAnimation(effect, b"opacity", group)
+            fade.setDuration(self.POOL_REVEAL_MS)
+            fade.setStartValue(0.0)
+            fade.setEndValue(1.0)
+            fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+            group.addAnimation(fade)
+            unfold = QPropertyAnimation(expansion, b"maximumHeight", group)
+            unfold.setDuration(self.POOL_REVEAL_MS)
+            unfold.setStartValue(0)
+            unfold.setEndValue(int(natural))
+            unfold.setEasingCurve(QEasingCurve.Type.OutCubic)
+            group.addAnimation(unfold)
+
+            def done() -> None:
+                if not self._pool_motion_live(token, expansion):
+                    return
+                self._drop_pool_opacity(expansion)
+                self._arrange_pool_cards(force=True)
+                self._refresh_pool_layout()
+
+            group.finished.connect(done)
+            self._start_pool_group(group)
+
+        self._schedule_pool_motion(self.POOL_FOCUS_DELAY_MS, launch)
+
+    def _render_pool_nav(self) -> None:
+        while self._pool_nav_layout.count():
+            item = self._pool_nav_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.hide()
+                widget.setParent(None)
+                widget.deleteLater()
+        expanded = self._expanded_pool
+        others = [w for w in self._pool_cards if str(w.card.name) != expanded]
+        if expanded is None or not others:
+            self.pool_nav.hide()
+            return
+        hint = QLabel(_tr("切换卡池", "Switch pool"), self.pool_nav)
+        hint.setObjectName("gachaPoolNavHint")
+        self._pool_nav_layout.addWidget(hint)
+        for widget in others:
+            name = str(widget.card.name)
+            button = QPushButton(name, self.pool_nav)
+            button.setObjectName("gachaPoolNavButton")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.setToolTip(_tr("切换到", "Switch to ") + name)
+            button.setAccessibleName(_tr("切换到卡池：", "Switch to pool: ") + name)
+            button.clicked.connect(lambda _checked=False, target=name: self._select_pool(target))
+            self._pool_nav_layout.addWidget(button)
+        self._pool_nav_layout.addStretch(1)
+        self.pool_nav.show()
 
     def _select_pool(self, name: str) -> None:
         if name not in self._card_by_name:
             return
+        previous_expanded = self._expanded_pool
+        was_visible = {widget: widget.isVisible() for widget in self._pool_cards}
+        self._clear_pool_motion()
         self._selected_pool = name
-        self._expanded_pool = None if self._expanded_pool == name else name
+        self._expanded_pool = None if previous_expanded == name else name
         for widget in self._pool_cards:
             own = str(widget.card.name)
             widget.set_selected(own == name)
             widget.set_expanded(own == self._expanded_pool)
+            widget.show()
+        self._host_expansion()
         self._render_detail()
         self._arrange_pool_cards(force=True)
+        self._render_pool_nav()
+        focused = self._expanded_pool
+        reduced = bool(self.preferences.reduced_motion())
+        if focused is None:
+            if reduced:
+                for widget in self._pool_cards:
+                    self._drop_pool_opacity(widget)
+                    widget.show()
+                return
+            restoring = [w for w in self._pool_cards
+                         if str(w.card.name) != previous_expanded and not was_visible.get(w, False)]
+            token = self._pool_motion_token
+            if restoring:
+                heights = self._hold_cards_for_return(restoring)
+                self._reveal_pool_cards(heights, token, self.POOL_RETURN_DELAY_MS)
+            return
+        target = next((w for w in self._pool_cards if str(w.card.name) == focused), None)
+        outgoing = [w for w in self._pool_cards if w is not target and was_visible.get(w, False)]
+        if reduced or target is None:
+            for widget in self._pool_cards:
+                if widget is not target:
+                    self._drop_pool_opacity(widget)
+                    widget.hide()
+                    widget.resize(0, 0)
+            self._clear_pool_motion()
+            self._arrange_pool_cards(force=True)
+            self._refresh_pool_layout()
+            return
+        token = self._pool_motion_token
+        for widget in self._pool_cards:
+            if widget is not target and widget not in outgoing:
+                self._drop_pool_opacity(widget)
+                widget.hide()
+                widget.resize(0, 0)
+        for widget in outgoing:
+            widget.show()
+        target.show()
+        self._fade_out_pool_cards(outgoing, token)
+        self._reveal_focus_expansion(token)
 
     def set_insight(self, mode: str, *, remember: bool = True) -> None:
         """Show one of the three analytical pages without rebuilding history."""
@@ -990,13 +1905,20 @@ class GachaPage(CustomTab):
     def _switch_insight(self, mode: str) -> None:
         self.set_insight(mode)
 
-    def create_character_dialog(self, name: str) -> GachaCharacterDialog:
-        """Build the enlarged artwork dialog (kept separate for offscreen tests)."""
-        return GachaCharacterDialog(name, self.art_bridge, self)
+    @property
+    def history_focus_open(self) -> bool:
+        return bool(getattr(self, "_history_overlay", None) and self._history_overlay.is_open)
 
-    def _open_character(self, name: str) -> None:
-        dialog = self.create_character_dialog(name)
-        dialog.exec()
+    def _toggle_history_focus(self, *_args) -> None:
+        overlay = getattr(self, "_history_overlay", None)
+        if overlay is None or self._expanded_pool is None:
+            if getattr(self, "history_zoom_button", None) is not None:
+                self.history_zoom_button.setChecked(self.history_focus_open)
+            return
+        if overlay.is_open:
+            overlay.close()
+        else:
+            overlay.open()
 
     def _card(self) -> gi.SilverCard | None:
         if self._selected_pool is None:
@@ -1004,6 +1926,9 @@ class GachaPage(CustomTab):
         return self._card_by_name.get(self._selected_pool)
 
     def _render_detail(self) -> None:
+        overlay = getattr(self, "_history_overlay", None)
+        if overlay is not None and overlay.is_open:
+            overlay.close()
         card = self._card()
         state = self._range_state
         active = state.active if state is not None and state.active.valid else gi.DateRange()
@@ -1011,10 +1936,6 @@ class GachaPage(CustomTab):
             summary = gi.rating_summary("", None, None, {"start": active.start, "end": active.end})
             self.rating_panel.set_data(summary, gi.rarity_ring({}), [], hard=90)
             self.trend_panel.set_data(gi.draw_trend([], active.start, active.end), gi.drop_buckets([], 90))
-            self.pool_detail_title.setText(_tr("卡池详情", "Pool details"))
-            self.pool_detail_count.setText("")
-            self.pool_pity.setText(_tr("当前时间范围内没有可分析的卡池记录。", "No pool records to analyse in this range."))
-            self.pool_breakdown.setText("")
             self.history_view.set_source([], pool_has_up=False, full_count=0, hard=90)
             if self.odds_panel is not None:
                 self.odds_panel.hide()
@@ -1029,23 +1950,6 @@ class GachaPage(CustomTab):
                                    gi.recent_bars(card.stats, hard, card.has_up), hard=hard, card=card)
         trend = gi.draw_trend(card.draws, active.start, active.end)
         self.trend_panel.set_data(trend, gi.drop_buckets(card.stats.intervals, hard))
-        self.pool_detail_title.setText(_tr("卡池详情 · ", "Pool details · ") + str(card.name))
-        self.pool_detail_count.setText(_tr("当前区间 ", "In range ") + f"{gi.format_count(card.view.total)} " + _tr("抽", "pulls"))
-        full = card.full_view
-        self.pool_pity.setText(_tr("完整生涯：", "Lifetime: ") + gi.pity_text(
-            full.status, total=full.total, current_pity=full.current_pity, remaining=full.remaining,
-            hard_pity=card.hard_pity, has_up=card.has_up, since_any=full.since_any,
-        ))
-        self.pool_breakdown.setText(
-            _tr("区间分布：", "Range breakdown: ") +
-            _tr("五星 ", "5★ ") + str(card.view.five_count) + " · " +
-            _tr("四星 ", "4★ ") + str(card.view.four_count) + " · " +
-            _tr("三星 ", "3★ ") + str(card.view.three_count) +
-            (_tr(" · 其他 ", " · other ") + str(card.view.other_count) if card.view.other_count else "") +
-            "    |    " + _tr("生涯平均五星 ", "Lifetime avg 5★ ") + gi.format_average(card.stats.average) +
-            " · " + _tr("UP ", "UP ") + gi.format_average(card.stats.average_featured) +
-            "    |    " + _tr("区间平均五星 ", "Range avg 5★ ") + gi.format_average(card.view.avg5)
-        )
         expanded = self._expanded_pool == self._selected_pool
         if expanded:
             if self.odds_panel is None:
@@ -1057,7 +1961,7 @@ class GachaPage(CustomTab):
             lower_bound = str(card.full_view.status) == "lower_bound"
             self.history_view.set_source(card.draws, pool_has_up=card.has_up,
                                          full_count=len(card.full_draws), hard=hard, lower_bound=lower_bound)
-            self._set_history_mode(self._history_mode_by_pool.get(str(card.name), "all"))
+            self._set_history_mode(self._history_mode_by_pool.get(str(card.name), "top"))
         else:
             # Collapsed cards hold no charts or history rows: this keeps long
             # accounts cheap and mirrors upstream's panel.replaceChildren().
@@ -1094,22 +1998,157 @@ class GachaPage(CustomTab):
         available = max(0, self.viewport().width() - 56)
         minimum_width = max(card.minimumSizeHint().width() for card in self._pool_cards)
         candidates = tuple(c for c in (3, 2, 1) if c <= len(self._pool_cards))
-        columns = responsive_columns(available, minimum_width, candidates, spacing=10, preferred_width=300)
+        columns = responsive_columns(available, minimum_width, candidates, spacing=12, preferred_width=300)
         placement = (columns, self._expanded_pool, self._selected_pool, len(self._pool_cards))
         if not force and getattr(self, "_pool_placement", None) == placement:
             return
         self._pool_placement = placement
         while self.pool_grid.count():
             self.pool_grid.takeAt(0)
-        for index, card in enumerate(self._pool_cards):
-            self.pool_grid.addWidget(card, index // columns, index % columns)
-        if self._expanded_pool is not None:
-            for index, card in enumerate(self._pool_cards):
-                if str(card.card.name) == self._expanded_pool:
-                    self.pool_grid.addWidget(self.expansion, index // columns + 1, 0, 1, columns)
-                    break
+        # The expanded pool occupies a full row of its own; its analytics and
+        # history live inside the card frame, so the remaining pools flow
+        # around it in the cells below.
+        row = col = 0
+        for card in self._pool_cards:
+            if str(card.card.name) == self._expanded_pool:
+                if col:
+                    row += 1
+                    col = 0
+                self.pool_grid.addWidget(card, row, 0, 1, columns)
+                row += 1
+                continue
+            self.pool_grid.addWidget(card, row, col)
+            col += 1
+            if col == columns:
+                row += 1
+                col = 0
         for column in range(3):
             self.pool_grid.setColumnStretch(column, 1 if column < columns else 0)
+        self._arrange_expansion()
+        self._style_pool_panels()
+
+    def _arrange_expansion(self) -> None:
+        """Put analytics and history side by side (wide) or stacked (narrow)."""
+        if not hasattr(self, "expansion_layout") or not hasattr(self, "analytics_panel"):
+            return
+        available = self.width()
+        if available <= 0:
+            available = self.viewport().width()
+        # Content margins (28px each side), the card's own padding (15px each
+        # side) and the expansion's border are outside the two panels.
+        panel_width = max(0, available - 56 - 30 - 4)
+        # Side by side only when both panels fit at their natural minimum width;
+        # otherwise stack them so no panel is squeezed or clipped.
+        analytics_min = self.analytics_panel.minimumSizeHint().width()
+        history_min = self.history_panel.minimumSizeHint().width()
+        wide = panel_width >= max(EXPANSION_WIDE_MIN, analytics_min + history_min + 10)
+        if getattr(self, "_expansion_wide", None) == wide:
+            return
+        self._expansion_wide = wide
+        self.expansion_layout.setDirection(
+            QBoxLayout.Direction.LeftToRight if wide else QBoxLayout.Direction.TopToBottom)
+        self.expansion_layout.setContentsMargins(0, 10, 0, 0)
+        self.expansion_layout.setSpacing(10)
+        if wide:
+            self.expansion_layout.setStretchFactor(self.analytics_panel, 93)
+            self.expansion_layout.setStretchFactor(self.history_panel, 107)
+        else:
+            self.expansion_layout.setStretchFactor(self.analytics_panel, 0)
+            self.expansion_layout.setStretchFactor(self.history_panel, 1)
+
+    def _style_pool_panels(self, *, force: bool = False) -> None:
+        """Theme the two expanded-card panels and their tab buttons."""
+        if not hasattr(self, "analytics_panel"):
+            return
+        dark = theme.is_dark()
+        overlay = self.history_focus_open
+        if (not force and getattr(self, "_panel_dark", None) is dark
+                and getattr(self, "_panel_overlay", None) is overlay):
+            return
+        self._panel_dark = dark
+        self._panel_overlay = overlay
+        palette = gacha_palette()
+        base = QColor(palette["surface_alt"])
+        border = QColor(palette["border_soft"])
+        panel_style = (
+            "QFrame#{name} {{ background: {bg}; border: 1px solid {border}; border-radius: 14px; }}"
+        )
+        self.analytics_panel.setStyleSheet(
+            panel_style.format(name="gachaPoolAnalytics", bg=base.name(), border=border.name()))
+        self.history_panel.setStyleSheet(
+            panel_style.format(name="gachaPoolHistory", bg=base.name(), border=border.name()))
+        secondary = OVERLAY_SECONDARY_COLOR if overlay else palette["ink_secondary"]
+        accent = palette["violet"]
+        active_text = OVERLAY_ACTIVE_COLOR if overlay else palette["violet_strong"]
+        tab_style = (
+            "QPushButton { border: 1px solid transparent; border-radius: 9px; padding: 5px 8px;"
+            f" background: transparent; color: {secondary}; font-size: 12px; outline: 0; }}"
+            f" QPushButton:hover {{ background: {palette['violet_soft']}; }}"
+            f" QPushButton:pressed {{ background: {palette['violet_soft']}; }}"
+            f" QPushButton:checked {{ background: {palette['violet_soft']}; border-color: {accent};"
+            f" color: {active_text}; font-weight: 600; }}"
+            f" QPushButton:focus {{ border-color: {accent}; }}"
+        )
+        for button in self.insight_buttons.values():
+            button.setStyleSheet(tab_style)
+        for button in (self.history_five_button, self.history_all_button, self.history_zoom_button):
+            button.setStyleSheet(tab_style)
+        self.history_title.setStyleSheet(
+            f"color: {secondary}; font-size: 12px; font-weight: 600; background: transparent;")
+        self.history_view.set_surface_palette(theme.palette(), overlay=overlay)
+
+    def _style_top_buttons(self) -> None:
+        """Warm, low-chrome controls that sit on the paper surface."""
+        palette = gacha_palette()
+        style = (
+            f"QToolButton {{ background: {palette['surface_alt']}; color: {palette['ink']};"
+            f" border: 1px solid {palette['border']}; border-radius: 12px; padding: 6px 11px; font-weight: 600; }}"
+            f" QToolButton:hover {{ background: {palette['surface_raised']}; border-color: {palette['violet']}; }}"
+            f" QToolButton:pressed, QToolButton:open {{ background: {palette['violet_soft']}; border-color: {palette['violet']}; }}"
+            f" QToolButton:focus {{ border: 1px solid {palette['violet']}; }}"
+            " QToolButton::menu-indicator { subcontrol-position: right center; right: 5px; }"
+        )
+        for button in (self.refresh_button, self.settings_button):
+            button.setStyleSheet(style)
+
+    def _style_page_surface(self) -> None:
+        """Give the page one coherent paper / ink / indigo stationery scheme."""
+        if not hasattr(self, "controls"):
+            return
+        p = gacha_palette()
+        self.content.setStyleSheet(
+            "QWidget#gachaContent { background: transparent; }"
+            f" QWidget#gachaControlsCard {{ background: {p['surface']}; border: 1px solid {p['border']}; border-radius: 18px; }}"
+            f" QLabel#gachaStatus {{ color: {p['ink_secondary']}; font-size: 12px; background: transparent; }}"
+            f" QComboBox#gachaAccount {{ background: {p['surface_alt']}; color: {p['ink']}; border: 1px solid {p['border']};"
+            " border-radius: 12px; padding: 5px 10px; min-height: 24px; outline: 0; }"
+            f" QComboBox#gachaAccount:hover {{ border-color: {p['violet']}; }}"
+            f" QComboBox#gachaAccount:focus {{ border-color: {p['violet']}; background: {p['surface_raised']}; }}"
+            f" QComboBox#gachaAccount::drop-down {{ border: none; width: 22px; }}"
+            f" QComboBox#gachaAccount QAbstractItemView {{ background: {p['surface']}; color: {p['ink']};"
+            f" border: 1px solid {p['border']}; selection-background-color: {p['violet_soft']};"
+            f" selection-color: {p['ink']}; outline: 0; padding: 4px; }}"
+            f" QMenu {{ background: {p['surface']}; color: {p['ink']}; border: 1px solid {p['border']};"
+            " border-radius: 14px; padding: 6px; }"
+            " QMenu::item { padding: 6px 20px 6px 10px; border-radius: 8px; background: transparent; }"
+            f" QMenu::item:selected {{ background: {p['violet_soft']}; color: {p['ink']}; }}"
+            f" QMenu::separator {{ height: 1px; background: {p['border_soft']}; margin: 5px 8px; }}"
+            " QMenu::indicator { width: 14px; height: 14px; }"
+            " QWidget#gachaPoolNav { background: transparent; border: none; }"
+            f" QLabel#gachaPoolNavHint {{ color: {p['muted_text']}; font-size: 11px; background: transparent; }}"
+            f" QPushButton#gachaPoolNavButton {{ background: {p['surface']}; color: {p['ink_secondary']};"
+            f" border: 1px solid {p['border']}; border-radius: 12px; padding: 4px 11px; font-size: 11px; outline: 0; }}"
+            f" QPushButton#gachaPoolNavButton:hover {{ color: {p['violet_strong']}; border-color: {p['violet']}; background: {p['violet_soft']}; }}"
+            f" QPushButton#gachaPoolNavButton:pressed {{ background: {p['violet_soft']}; }}"
+            f" QPushButton#gachaPoolNavButton:focus {{ border-color: {p['violet']}; }}"
+        )
+        self._style_top_buttons()
+        self.content.update()
+
+    def _on_theme_changed(self, *_args) -> None:
+        self._style_page_surface()
+        self._style_top_buttons()
+        self._style_pool_panels(force=True)
 
     def _arrange_metric_cards(self) -> None:
         # The overview is a six-column adaptive strip; narrow windows hide
@@ -1118,22 +2157,10 @@ class GachaPage(CustomTab):
         width = max(0, self.viewport().width() - 56)
         compact = width < 720
         self.overview.set_compact(compact)
+        self.range_bar.set_compact(compact)
         if hasattr(self, "content"):
             self.content.layout().invalidate()
             self.content.updateGeometry()
-
-    def _arrange_action_buttons(self) -> None:
-        if not hasattr(self, "actions_grid"):
-            return
-        available = max(0, self.viewport().width() - 56 - 28)
-        widths = [button.sizeHint().width() for button in self._action_buttons]
-        columns = responsive_columns(available, max(widths), (4, 2, 1), spacing=8)
-        while self.actions_grid.count():
-            self.actions_grid.takeAt(0)
-        for index, button in enumerate(self._action_buttons):
-            self.actions_grid.addWidget(button, index // columns, index % columns)
-        for column in range(len(self._action_buttons)):
-            self.actions_grid.setColumnStretch(column, 1 if column < columns else 0)
 
     def current_uid(self) -> str:
         return str(self.account_box.currentData() or "")
@@ -1198,9 +2225,6 @@ class GachaPage(CustomTab):
 
     def _refresh_control_states(self) -> None:
         busy = self._sync_worker is not None
-        self.export_button.setEnabled(self._has_exportable and not busy)
-        self.remove_button.setEnabled(bool(self.current_uid()) and not busy)
-        self.import_button.setEnabled(not busy)
         for action, enabled in (
             (self.import_action, not busy),
             (self.export_action, self._has_exportable and not busy),
@@ -1231,8 +2255,6 @@ class GachaPage(CustomTab):
         self.limited_caption.setText(_tr("限定 UP 率（读取失败）", "Limited UP rate (read failed)"))
         for widget in self._data_widgets:
             widget.hide()
-        self.export_button.setEnabled(False)
-        self.remove_button.setEnabled(bool(self.current_uid()) and self._sync_worker is None)
         self.import_action.setEnabled(self._sync_worker is None)
         self.export_action.setEnabled(False)
         self.remove_action.setEnabled(bool(self.current_uid()) and self._sync_worker is None)
@@ -1247,28 +2269,27 @@ class GachaPage(CustomTab):
 
     def _arrange_all(self) -> None:
         self._arrange_pool_cards()
-        self._arrange_action_buttons()
         self._arrange_metric_cards()
+        self._arrange_expansion()
 
     def resizeEvent(self, event):  # noqa: N802 - Qt override
         super().resizeEvent(event)
         self._arrange_all()
+        overlay = getattr(self, "_history_overlay", None)
+        if overlay is not None and overlay.is_open:
+            overlay.place()
 
     # -- sync -----------------------------------------------------------------
     def _set_sync_controls(self, busy: bool) -> None:
         self.account_box.setEnabled(not busy)
-        self.sync_button.setEnabled(True)
-        self.sync_button.setText(
-            _tr("取消同步", "Cancel sync") if busy else _tr("同步官方记录", "Sync official records")
+        self.refresh_button.setEnabled(True)
+        self.refresh_button.setText(
+            _tr("取消同步", "Cancel sync") if busy else _tr("刷新数据", "Refresh")
         )
-        self.import_button.setEnabled(not busy)
-        self.export_button.setEnabled(not busy and self._has_exportable)
-        self.remove_button.setEnabled(not busy and bool(self.current_uid()))
         self.import_action.setEnabled(not busy)
         self.export_action.setEnabled(not busy and self._has_exportable)
         self.remove_action.setEnabled(not busy and bool(self.current_uid()))
         self.hide_pools_action.setEnabled(not busy and bool(self._all_cards))
-        self._arrange_action_buttons()
 
     def start_sync(self):
         if self._sync_worker is not None:
@@ -1336,7 +2357,8 @@ class GachaPage(CustomTab):
             self.status.setText(_tr("同步已取消，本机记录未改动。", "Sync cancelled; local records were unchanged."))
 
     def shutdown(self) -> None:
-        """Stop an in-flight sync before the page or application is destroyed."""
+        """Stop sync and pending motion before the page or application is destroyed."""
+        self._clear_pool_motion()
         worker = self._sync_worker
         if worker is not None and worker.isRunning():
             worker.requestInterruption()

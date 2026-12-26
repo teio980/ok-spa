@@ -13,8 +13,10 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QPushButton, QSizePolicy, QVBoxLayout, QWidget
 
 from ok.ui.qt.kit import Card, Label
+from ok.ui.qt.kit.theme import theme
 
 from src import gacha_odds as go
+from src.gacha_analysis_ui import chart_palette
 from src.gacha_insights import CHART_PALETTE, RANK_COLORS
 from src.ui_text import tr as _tr
 
@@ -27,6 +29,7 @@ class OddsRangeBar(QWidget):
         self.entries: list[tuple[str, float]] = []
         self.setMinimumHeight(34)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        theme.changed.connect(self.update)
 
     def set_entries(self, entries) -> None:
         self.entries = list(entries or [])
@@ -38,9 +41,10 @@ class OddsRangeBar(QWidget):
     def paintEvent(self, _event):  # noqa: N802 - Qt override
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        colors = chart_palette()
         rect = QRectF(0, 2, self.width(), max(12, self.height() - 4))
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(255, 255, 255, 18))
+        painter.setBrush(colors["range_track"])
         painter.drawRoundedRect(rect, 7, 7)
         if not self.entries:
             return
@@ -66,6 +70,7 @@ class OddsDonut(QWidget):
         self.setMinimumSize(150, 150)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.setFixedHeight(160)
+        theme.changed.connect(self.update)
 
     def set_data(self, entries, center: str) -> None:
         self.entries = list(entries or [])
@@ -76,9 +81,10 @@ class OddsDonut(QWidget):
     def paintEvent(self, _event):  # noqa: N802 - Qt override
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        colors = chart_palette()
         side = float(min(self.width(), self.height())) - 14.0
         rect = QRectF((self.width() - side) / 2.0, 7.0, side, side)
-        painter.setPen(QPen(QColor(255, 255, 255, 26), 14, Qt.PenStyle.SolidLine))
+        painter.setPen(QPen(colors["track"], 14, Qt.PenStyle.SolidLine))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawEllipse(rect.adjusted(12, 12, -12, -12))
         total = sum(max(0.0, float(p)) for _, p in self.entries)
@@ -95,7 +101,7 @@ class OddsDonut(QWidget):
                 painter.drawArc(box, start, span)
                 start += span
         if self.center:
-            painter.setPen(QColor("#f4f1ff"))
+            painter.setPen(colors["center"])
             font = QFont(self.font())
             font.setPixelSize(20)
             font.setBold(True)
@@ -114,6 +120,7 @@ class OddsCurveChart(QWidget):
         self.setMinimumHeight(180)
         self.setFixedHeight(190)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        theme.changed.connect(self.update)
 
     def set_chart(self, primary, base=None, target_is_up: bool = True) -> None:
         self.primary = primary
@@ -125,19 +132,20 @@ class OddsCurveChart(QWidget):
     def paintEvent(self, _event):  # noqa: N802 - Qt override
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        colors = chart_palette()
         left, top, right, bottom = 42.0, 12.0, 14.0, 26.0
         plot = QRectF(left, top, max(10.0, self.width() - left - right), max(10.0, self.height() - top - bottom))
-        painter.setPen(QPen(QColor(255, 255, 255, 30), 1))
-        painter.setBrush(QColor(255, 255, 255, 8))
+        painter.setPen(QPen(colors["frame"], 1))
+        painter.setBrush(colors["frame_fill"])
         painter.drawRoundedRect(plot, 8, 8)
         primary = self.primary
         if primary is None or not primary.x_labels:
-            painter.setPen(QColor(163, 158, 184))
+            painter.setPen(colors["axis"])
             painter.drawText(plot, Qt.AlignmentFlag.AlignCenter, _tr("暂无预测", "No forecast"))
             return
         count = len(primary.x_labels)
-        label_color = QColor(130, 188, 255)
-        cumulative_color = QColor(235, 199, 119)
+        label_color = colors["legend_hits"]
+        cumulative_color = colors["legend_cumulative"]
 
         def point(values, index: int):
             x = plot.left() + plot.width() * (index / max(1, count - 1))
@@ -163,7 +171,7 @@ class OddsCurveChart(QWidget):
             line(self.base, self.base.cumulative, "#ebc777", True, 1.5)
         line(primary, primary.when, "#82bcff")
         line(primary, primary.cumulative, "#ebc777")
-        painter.setPen(QColor(163, 158, 184))
+        painter.setPen(colors["axis"])
         small = QFont(self.font())
         small.setPixelSize(10)
         painter.setFont(small)
@@ -179,7 +187,7 @@ class OddsCurveChart(QWidget):
         painter.setPen(cumulative_color)
         painter.drawText(QRectF(left + 130, self.height() - 14, 280, 14), Qt.AlignmentFlag.AlignLeft,
                          _tr("累计至少一个", "At least one by then"))
-        painter.setPen(QColor(163, 158, 184))
+        painter.setPen(colors["axis"])
         painter.drawText(QRectF(0, top, left - 4, 16), Qt.AlignmentFlag.AlignRight, "100%")
         painter.drawText(QRectF(0, top + plot.height() / 2 - 7, left - 4, 16), Qt.AlignmentFlag.AlignRight, "50%")
 
@@ -323,6 +331,27 @@ class GachaOddsPanel(Card):
         if card is None:
             return
         self.card = card
+        # Silver pools do not share a forecast target or an empirical sample.
+        # Rebinding the visible panel (range change, pool switch) must not carry
+        # the previous card's UP wording, personal fit or manual pity over.
+        self._target_is_up = bool(getattr(card, "has_up", False))
+        self._maybe_personal = None
+        if len(card.full_draws) > go.PERSONAL_ODDS_THRESHOLD:
+            try:
+                self._maybe_personal = go.personal_rates_for_pool(card.name, card.full_draws)
+            except Exception:
+                self._maybe_personal = None
+        self._personal = False
+        for toggle in (self.personal_toggle, self.up_toggle):
+            toggle.blockSignals(True)
+        self.personal_toggle.setChecked(False)
+        self.personal_toggle.setVisible(self._maybe_personal is not None)
+        self.up_toggle.setChecked(self._target_is_up)
+        for toggle in (self.personal_toggle, self.up_toggle):
+            toggle.blockSignals(False)
+        self.manual_label.setText(
+            _tr("已垫抽数（距上次 UP）", "Pulls since last UP") if self._target_is_up
+            else _tr("已垫抽数（距上次五星）", "Pulls since last five-star"))
         self._use_auto()
 
     def _on_personal_toggled(self, checked: bool) -> None:
@@ -404,8 +433,9 @@ class GachaOddsPanel(Card):
             self.chart.set_chart(None, None, target)
             self.help_button.setToolTip(go.odds_tooltip(rule, target_is_up=target, auto_pity=auto,
                                                        manual_pity=self.state.input_value if self.state and self.state.used_manual else None))
-            self.chart_hint.setVisible(bool(self.oscillating_notice))
-            self.chart_hint.setText(_tr("社区估算，非官方逐抽概率；仅供娱乐参考。", "Community estimate, not official per-pull rates."))
+            # No forecast was drawn. The notice above already explains why;
+            # do not label an empty chart as a community estimate.
+            self.chart_hint.hide()
             return
         self.notice_label.setText("")
         self.notice_label.hide()
@@ -422,14 +452,13 @@ class GachaOddsPanel(Card):
             primary_chart = go.odds_chart(self.result, target)
             base_chart = go.odds_chart(self.base_result, target)
             self.chart.set_chart(primary_chart, base_chart, target)
+            self.chart_hint.setText(_tr("实线：按我的记录微调　虚线：原模型", "Solid: fitted to my records  Dashed: original model"))
             self.chart_hint.show()
         else:
             self.chart.set_chart(go.odds_chart(self.result, target), None, target)
             self.chart_hint.setVisible(True)
             if self.result is not None and self.result.community_estimate:
                 self.chart_hint.setText(_tr("社区估算（非官方），仅供娱乐参考。", "Community estimate (unofficial), for entertainment only."))
-            elif self._personal:
-                self.chart_hint.setText(_tr("实线：按我的记录微调　虚线：原模型", "Solid: fitted to my records  Dashed: original model"))
             else:
                 self.chart_hint.setText(_tr("曲线按综合概率拟合，仅供参考。", "Curve fitted to the consolidated rate, for reference only."))
         self.help_button.setToolTip(go.odds_tooltip(

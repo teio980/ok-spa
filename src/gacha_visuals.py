@@ -45,6 +45,69 @@ _POOL_VISUALS = {
     "4001": ("debut", "rose"),
 }
 
+_POOL_TYPE_LABELS = {
+    "2001": ("限定角色", "Limited character"),
+    "1001": ("常驻角色", "Standard character"),
+    "3001": ("限定武器", "Limited weapon"),
+    "1002": ("常驻武器", "Standard weapon"),
+    "4001": ("新手池", "Beginner pool"),
+}
+_POOL_TYPE_GOLD_IDS = frozenset({"2001", "3001", "4001"})
+
+
+def pool_type_label(pool_id: str | None) -> str:
+    """Plain-language banner type, independent of the banner's poetic name."""
+
+    labels = _POOL_TYPE_LABELS.get(str(pool_id or ""))
+    return _tr(*labels) if labels is not None else ""
+
+
+def pool_type_badge_colors(
+    pool_id: str | None, palette: dict[str, str] | None = None,
+) -> tuple[str, str]:
+    """Readable foreground/background for a known pool family's type badge.
+
+    Limited and beginner pools use a text-safe warm gold in light mode; the
+    original brighter ``gold`` remains available for large display figures.
+    Unknown pools return the standard pair because their type label is hidden.
+    """
+
+    resolved = gacha_palette() if palette is None else palette
+    if str(pool_id or "") in _POOL_TYPE_GOLD_IDS:
+        return resolved["gold_text"], resolved["gold_soft"]
+    return resolved["violet"], resolved["violet_soft"]
+
+
+def gacha_palette(dark: bool | None = None) -> dict[str, str]:
+    """Warm paper, plum ink and indigo starlight for the gacha surface.
+
+    The palette is deliberately owned here rather than derived from the global
+    chrome theme: the gacha page keeps its own stationery identity in both the
+    light and dark application shells.
+    """
+
+    if dark is None:
+        dark = theme.is_dark()
+    if dark:
+        return {
+            "bg": "#181521", "bg_bottom": "#211A31", "surface": "#262033",
+            "surface_alt": "#2E2740", "surface_raised": "#312A48", "border": "#473C5E",
+            "border_soft": "#3A314E", "ink": "#F7EEDF", "ink_secondary": "#CFC2D8",
+            "muted": "#9F91AC", "muted_text": "#9F91AC", "violet": "#B8A8FF",
+            "violet_strong": "#D7CCFF", "violet_deep": "#7663CA", "violet_soft": "#342B52",
+            "gold": "#E9B965", "gold_text": "#E9B965", "gold_soft": "#3B3045",
+            "paper_line": "#5B4E72",
+        }
+    return {
+        "bg": "#F3EAD8", "bg_bottom": "#EADDC7", "surface": "#FFFBF3",
+        "surface_alt": "#FCF4E6", "surface_raised": "#FFFDF8", "border": "#DCCDB6",
+        "border_soft": "#E8DCC8", "ink": "#30283E", "ink_secondary": "#665B70",
+        "muted": "#8D7E7A", "muted_text": "#635855", "violet": "#5946B2",
+        "violet_strong": "#3E2F90", "violet_deep": "#42328F", "violet_soft": "#EEE8F8",
+        "gold": "#B98232", "gold_text": "#85561A", "gold_soft": "#F6E8C8",
+        "paper_line": "#CDBDA4",
+    }
+
 
 def tone_main(tone: str) -> QColor:
     """Primary icon/figure color, adapted to the active theme."""

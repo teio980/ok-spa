@@ -87,12 +87,14 @@ class TestCoffeeSession(unittest.TestCase):
     def test_click_uses_relative_foreground_input_with_reference_timing(self):
         task = make_task()
         CoffeeSession(task).click(960, 540)
+        task.move_relative.assert_called_once_with(0.5, 0.5)
+        task.sleep.assert_called_once_with(0.03)
         task.click_relative.assert_called_once_with(
-            0.5, 0.5, down_time=0.045, after_sleep=0.08)
+            0.5, 0.5, down_time=0.08, after_sleep=0.06)
 
     def test_click_checks_foreground_after_input_before_returning(self):
         task = make_task()
-        task._is_foreground.side_effect = [True, False]
+        task._is_foreground.side_effect = [True, True, False]
         with self.assertRaises(CoffeeExit):
             CoffeeSession(task).click(960, 540)
         task.click_relative.assert_called_once()

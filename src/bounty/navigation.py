@@ -12,9 +12,7 @@ from typing import Any, Callable, Optional, Tuple
 from src.bounty.frames import normalize_frame
 from src.bounty.model import BountyObservation, Lead, OcrWord, Page, TargetPanel
 from src.click_timing import (
-    CLICK_AFTER_SLEEP as AFTER_CLICK_SECONDS,
-    CLICK_HOLD_SECONDS as HOLD_SECONDS,
-    CLICK_HOVER_SECONDS as HOVER_SECONDS,
+    click_sequence,
 )
 from src.foreground_session import ForegroundSession
 from src.frame_geometry import REF_HEIGHT, REF_WIDTH, map_reference_point
@@ -90,8 +88,6 @@ class BountySession(ForegroundSession):
     EXIT_ERROR = NavigationError
     STOPPED_MESSAGE = "悬赏任务已停止"
     NOT_FOREGROUND_MESSAGE = "自动悬赏需要游戏窗口保持在前台"
-    CLICK_DOWN_TIME = HOLD_SECONDS
-    CLICK_AFTER_SLEEP = AFTER_CLICK_SECONDS
     KEY_DOWN_TIME = 0.08
 
     def _normalize_frame(self, frame):
@@ -125,15 +121,16 @@ class BountySession(ForegroundSession):
         relative_x, relative_y = map_reference_point(
             x, y, (REF_WIDTH, REF_HEIGHT), self._frame_geometry
         )
-        self.task.move_relative(relative_x, relative_y)
-        self.sleep(HOVER_SECONDS)
-        self._check_input()
-        self._ensure_running()
-        self.task.click_relative(
-            relative_x,
-            relative_y,
-            down_time=self.CLICK_DOWN_TIME,
-            after_sleep=self.CLICK_AFTER_SLEEP,
+        def recheck():
+            self._check_input()
+            self._ensure_running()
+
+        click_sequence(
+            lambda: self.task.move_relative(relative_x, relative_y),
+            self.sleep,
+            recheck,
+            lambda **timing: self.task.click_relative(
+                relative_x, relative_y, **timing),
         )
         self._ensure_running()
         if delay is not None:

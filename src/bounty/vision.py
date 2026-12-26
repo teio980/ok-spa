@@ -159,7 +159,11 @@ class BountyVision:
         if self._ocr is not None:
             boxes = self._ocr(rgb, threshold=threshold)
         elif self.task is not None:
-            boxes = self.task.ocr(frame=rgb, threshold=threshold, log=False, screenshot=False)
+            from src.compat.ok_script.onnx_ocr import read_onnx_ocr_boxes
+
+            boxes = read_onnx_ocr_boxes(self.task, rgb, threshold=threshold)
+            if boxes is None:
+                boxes = self.task.ocr(frame=rgb, threshold=threshold, log=False, screenshot=False)
         elif self._ocr is None and self.task is None:
             return []
         words = []

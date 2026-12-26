@@ -50,7 +50,7 @@
 
 当前由这条规则支撑的叶子模块：
 
-- `src/click_timing.py`：悬停、按住与点击后的等待时长；`src/foreground_click.py` 与 `src/daily_rewards.py` 共用，前台点击不再为三个常量导入日常奖励面板。
+- `src/click_timing.py`：统一的游戏 UI 点击时序与封装。`click_sequence(move, sleep, recheck, press)` 固定执行“移动并悬停 → 复检任务/焦点/输入守卫 → 按住 → 稳定等待”，`click_task_relative(task, x, y, recheck=…)` 用 ok-script 的 `move_relative` / `click_relative` 与任务时钟实现同一顺序。当前标准为悬停 `CLICK_HOVER_SECONDS = 0.03s`、按住 `CLICK_HOLD_SECONDS = 0.08s`、稳定等待 `CLICK_AFTER_SLEEP = 0.06s`（每次标准点击约 0.17s）；80ms 按住是为了低于该值的 45ms 按下曾在旅馆界面丢按，悬停和稳定等待则从旧的 0.08s/0.35s 缩短。该模块保持无 `src` 依赖的叶子模块，供 `foreground_session`、`daily_rewards`、`bounty`、`foreground_click` 与任务级点击共同使用；点击返回值只表示已派发，是否生效仍由调用方按页面/OCR 回读确认。
 - `src/config_options.py`：游戏启动、自动开始、窗口分辨率与截图隐私的配置项定义；`src/config.py`、`src/quick_launch.py`、`src/auto_start.py`、`src/screenshot_privacy.py` 只引用它，配置项定义不再和整个应用配置绑定。
 - `src/cardgame/shared.py`：红藤卡牌的按钮坐标、轮询/等待常量与纯 OCR 判断（`hand_size`、`confident`、`check_action`、`displayed_price` 等）；`src/cardgame/pilot.py`、`src/cardgame/shop.py` 直接依赖它，`src/cardgame/runner.py` 继续重导出原有名称，旧调用方与测试不受影响。
 - `src/child_session_log.py`：子会话启动器与兼容适配器共用的懒创建日志器；`src/compat/ok_script/child_start.py` 不再为一个日志函数导入会反向安装适配器的 `src/child_session_launch.py`。

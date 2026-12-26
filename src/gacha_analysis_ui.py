@@ -15,6 +15,7 @@ from PySide6.QtWidgets import (
 )
 
 from ok.ui.qt.kit import Label
+from ok.ui.qt.kit.theme import theme
 
 from src import gacha_insights as gi
 from src.ui_text import tr as _tr
@@ -23,6 +24,88 @@ PRESETS = (("all", "全部记录", "All records"), ("30", "近 30 天", "Last 30
            ("90", "近 90 天", "Last 90 days"), ("180", "近 180 天", "Last 180 days"),
            ("custom", "自定义日期", "Custom dates"))
 MIN_DATE = QDate(1900, 1, 1)
+
+
+def chart_palette(dark: bool | None = None) -> dict[str, QColor]:
+    """Single colour source for every hand-painted gacha chart.
+
+    Dark keeps the original translucent-white strokes. Light swaps them for
+    ink tones so tracks, frames, grid lines and labels stay readable on the
+    pale panel; semantic series colours (rarity, bars, foil) are untouched.
+    Shared by the analysis charts and the odds forecast widgets so the two
+    never drift apart.
+    """
+    if dark is None:
+        dark = theme.is_dark()
+    if dark:
+        return {
+            "track": QColor(255, 255, 255, 26),
+            "range_track": QColor(255, 255, 255, 18),
+            "frame": QColor(255, 255, 255, 30),
+            "frame_fill": QColor(255, 255, 255, 8),
+            "grid": QColor(255, 255, 255, 26),
+            "slot": QColor(255, 255, 255, 26),
+            "hover": QColor(255, 255, 255, 90),
+            "axis": QColor(163, 158, 184),
+            "label": QColor(190, 185, 205),
+            "value": QColor(220, 216, 238),
+            "center": QColor(244, 241, 255),
+            "legend_hits": QColor(130, 188, 255),
+            "legend_cumulative": QColor(235, 199, 119),
+        }
+    return {
+        "track": QColor(0, 0, 0, 44),
+        "range_track": QColor(0, 0, 0, 26),
+        "frame": QColor(0, 0, 0, 40),
+        "frame_fill": QColor(0, 0, 0, 10),
+        "grid": QColor(0, 0, 0, 44),
+        "slot": QColor(0, 0, 0, 44),
+        "hover": QColor(0, 0, 0, 110),
+        "axis": theme.color("text_secondary"),
+        "label": theme.color("text_secondary"),
+        "value": theme.color("text"),
+        "center": theme.color("text"),
+        # Legend captions are text, not strokes: use deep inks on pale panels.
+        # Dark keeps the bright blue/gold that already matches the series cues.
+        "legend_hits": QColor(29, 78, 137),
+        "legend_cumulative": QColor(122, 74, 0),
+    }
+
+
+# Kept as an alias for callers/tests written against the original private name.
+_chart_palette = chart_palette
+
+
+def tool_button_style(dark: bool | None = None, *, compact: bool = False) -> str:
+    """Stylesheet for the page's standalone QToolButtons.
+
+    The kit stylesheet has no generic QToolButton rule, so Qt otherwise paints
+    them from the OS palette, which leaves near-white buttons with near-white
+    text under the dark theme. Both themes therefore get an explicit surface,
+    text and border colour, plus hover, pressed, checked and disabled states.
+    ``compact`` trims the horizontal padding for narrow windows.
+    """
+    if dark is None:
+        dark = theme.is_dark()
+    bg = theme.color("control").name()
+    hover = theme.color("control_hover").name()
+    pressed = theme.color("control_pressed").name()
+    border = theme.color("border_strong").name()
+    border_hover = "#4A4A57" if dark else "#B9B9C2"
+    text = theme.color("text").name()
+    disabled = theme.color("text_disabled").name()
+    if dark:
+        checked_bg, checked_border, checked_text = "rgba(124, 92, 255, 0.24)", "rgba(124, 92, 255, 0.55)", "#d9ccff"
+    else:
+        checked_bg, checked_border, checked_text = "rgba(124, 92, 255, 0.14)", "rgba(124, 92, 255, 0.55)", text
+    padding = "2px 4px" if compact else "4px 10px"
+    return (
+        "QToolButton { background: %s; color: %s; border: 1px solid %s; border-radius: 10px; padding: %s; }"
+        " QToolButton:hover { background: %s; border-color: %s; }"
+        " QToolButton:pressed { background: %s; }"
+        " QToolButton:checked { background: %s; border-color: %s; color: %s; font-weight: 600; }"
+        " QToolButton:disabled { color: %s; }"
+    ) % (bg, text, border, padding, hover, border_hover, pressed, checked_bg, checked_border, checked_text, disabled)
 
 
 def qdate_text(value: QDate) -> str | None:
@@ -38,6 +121,7 @@ class GachaFilterBar(QWidget):
         self.setObjectName("gachaFilterBar")
         self._today = gi.today_shanghai(today)
         self._state = gi.apply_range(None, "all", today=self._today)
+        self._compact = False
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(8)
@@ -73,7 +157,6 @@ class GachaFilterBar(QWidget):
         layout.addWidget(self.custom_box)
         self.error_label = Label("", "caption", self, word_wrap=True)
         self.error_label.setObjectName("gachaRangeError")
-        self.error_label.setStyleSheet("color:#ff8fa3;")
         self.error_label.hide()
         layout.addWidget(self.error_label, 1)
         layout.addStretch(1)
@@ -86,6 +169,8 @@ class GachaFilterBar(QWidget):
         self.overview_button.setCheckable(True)
         self.overview_button.clicked.connect(self.overviewToggled.emit)
         layout.addWidget(self.overview_button)
+        self._style_theme()
+        theme.changed.connect(self._style_theme)
         self.preset_combo.currentIndexChanged.connect(self._changed)
         self.start_edit.dateChanged.connect(self._changed)
         self.end_edit.dateChanged.connect(self._changed)
@@ -141,6 +226,25 @@ class GachaFilterBar(QWidget):
 
     def toggle_text(self, expanded: bool):
         self.overview_button.setText(_tr("收起统计", "Hide details") if expanded else _tr("统计详情", "Details"))
+
+    def _style_theme(self, *_args) -> None:
+        """Keep the details toggle and validation text readable in both themes."""
+        danger = "#ff8fa3" if theme.is_dark() else theme.color("danger").name()
+        self.error_label.setStyleSheet(f"color:{danger};")
+        self.overview_button.setStyleSheet(tool_button_style(compact=self._compact))
+
+    def set_compact(self, compact: bool) -> None:
+        """Tighten spacing and button padding on narrow windows.
+
+        The English filter bar otherwise needs a few pixels more than the
+        620 px layout the page still has to fit without horizontal clipping.
+        """
+        compact = bool(compact)
+        if getattr(self, "_compact", None) == compact:
+            return
+        self._compact = compact
+        self.layout().setSpacing(6 if compact else 8)
+        self._style_theme()
 
 
 class GachaOverview(QFrame):
@@ -219,6 +323,7 @@ class GachaDonut(QWidget):
         self.entries = []
         self.center = ""
         self.thickness = thickness
+        theme.changed.connect(self.update)
         self.setMinimumSize(150, 150)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
@@ -232,7 +337,8 @@ class GachaDonut(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         side = max(20.0, min(self.width(), self.height()) - 14.0)
         rect = QRectF((self.width() - side) / 2.0, (self.height() - side) / 2.0, side, side)
-        painter.setPen(QPen(QColor(255, 255, 255, 26), self.thickness))
+        colors = _chart_palette()
+        painter.setPen(QPen(colors["track"], self.thickness))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawEllipse(rect.adjusted(self.thickness, self.thickness, -self.thickness, -self.thickness))
         for start, span, color, _entry in donut_segments(self.entries):
@@ -244,7 +350,7 @@ class GachaDonut(QWidget):
             box = rect.adjusted(self.thickness, self.thickness, -self.thickness, -self.thickness)
             painter.drawArc(box, int(round((90 - start) * 16)), int(round(-span * 16)))
         if self.center:
-            painter.setPen(QColor(244, 241, 255))
+            painter.setPen(colors["center"])
             font = QFont(self.font())
             font.setPixelSize(20)
             font.setBold(True)
@@ -282,6 +388,7 @@ class GachaLineChart(QWidget):
         self.window_size = 0
         self.hover_index = -1
         self.setMouseTracking(True)
+        theme.changed.connect(self.update)
         self.setMinimumHeight(180)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
@@ -354,15 +461,16 @@ class GachaLineChart(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         left, top, right, bottom = 42.0, 14.0, 14.0, 32.0
         plot = QRectF(left, top, max(10.0, self.width() - left - right), max(10.0, self.height() - top - bottom))
-        painter.setPen(QPen(QColor(255, 255, 255, 30), 1))
-        painter.setBrush(QColor(255, 255, 255, 8))
+        colors = _chart_palette()
+        painter.setPen(QPen(colors["frame"], 1))
+        painter.setBrush(colors["frame_fill"])
         painter.drawRoundedRect(plot, 8, 8)
         start, stop, _total = self.zoom_info()
         shown_labels = self.labels[start:stop]
         shown_series = [dict(item, values=(item.get("values") or [])[start:stop])
                         for item in self.series]
         if not shown_labels or not shown_series:
-            painter.setPen(QColor(163, 158, 184))
+            painter.setPen(colors["axis"])
             painter.drawText(plot, Qt.AlignmentFlag.AlignCenter,
                              _tr("这段时间没有可绘制的抽卡数据", "No pulls to chart in this range"))
             return
@@ -376,7 +484,7 @@ class GachaLineChart(QWidget):
         small = QFont(self.font())
         small.setPixelSize(10)
         painter.setFont(small)
-        painter.setPen(QColor(163, 158, 184))
+        painter.setPen(colors["axis"])
         for tick in range(5):
             value = lo + span * tick / 4.0
             y = plot.bottom() - plot.height() * tick / 4.0
@@ -414,7 +522,7 @@ class GachaLineChart(QWidget):
             local = self.hover_index - start
             if 0 <= local < count:
                 x, _ = point([0] * count, local)
-                painter.setPen(QPen(QColor(255, 255, 255, 90), 1, Qt.PenStyle.DashLine))
+                painter.setPen(QPen(colors["hover"], 1, Qt.PenStyle.DashLine))
                 painter.drawLine(x, plot.top(), x, plot.bottom())
 
 
@@ -467,6 +575,7 @@ class RhythmBars(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.bars = []
+        theme.changed.connect(self.update)
         self.setMinimumHeight(92)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
@@ -480,12 +589,13 @@ class RhythmBars(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         area = QRectF(4, 14, max(10.0, self.width() - 8), max(10.0, self.height() - 30))
-        painter.setPen(QPen(QColor(255, 255, 255, 26), 1))
+        colors = _chart_palette()
+        painter.setPen(QPen(colors["grid"], 1))
         for fraction in (0.25, 0.5, 0.75, 1.0):
             y = area.bottom() - area.height() * fraction
             painter.drawLine(int(area.left()), int(y), int(area.right()), int(y))
         if not self.bars:
-            painter.setPen(QColor(163, 158, 184))
+            painter.setPen(colors["axis"])
             painter.drawText(area, Qt.AlignmentFlag.AlignCenter, _tr("暂无完整保底间隔", "No complete pity intervals yet"))
             return
         slot = area.width() / len(self.bars)
@@ -500,7 +610,7 @@ class RhythmBars(QWidget):
             small = QFont(self.font())
             small.setPixelSize(9)
             painter.setFont(small)
-            painter.setPen(QColor(190, 185, 205))
+            painter.setPen(colors["label"])
             painter.drawText(QRectF(area.left() + slot * index, area.bottom() + 3, slot, 12),
                              Qt.AlignmentFlag.AlignHCenter, str(bar.interval))
 
@@ -602,6 +712,7 @@ class DropBucketChart(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.buckets = None
+        theme.changed.connect(self.update)
         self.setMinimumHeight(130)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
 
@@ -613,8 +724,9 @@ class DropBucketChart(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         area = QRectF(8, 14, max(10.0, self.width() - 16), max(10.0, self.height() - 40))
+        colors = _chart_palette()
         if self.buckets is None or not self.buckets.counts or sum(self.buckets.counts) <= 0:
-            painter.setPen(QColor(163, 158, 184))
+            painter.setPen(colors["axis"])
             painter.drawText(area, Qt.AlignmentFlag.AlignCenter,
                              _tr("暂无完整的五星间隔", "No complete five-star intervals yet"))
             return
@@ -630,12 +742,12 @@ class DropBucketChart(QWidget):
             x = area.left() + slot * index + (slot - width) / 2.0
             rect = QRectF(x, area.bottom() - bar_height, width, bar_height)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor("#82bcff") if count else QColor(255, 255, 255, 26))
+            painter.setBrush(QColor("#82bcff") if count else colors["slot"])
             painter.drawRoundedRect(rect, 4, 4)
-            painter.setPen(QColor(220, 216, 238))
+            painter.setPen(colors["value"])
             painter.drawText(QRectF(area.left() + slot * index, rect.top() - 15, slot, 14),
                              Qt.AlignmentFlag.AlignHCenter, str(count))
-            painter.setPen(QColor(163, 158, 184))
+            painter.setPen(colors["axis"])
             caption = self.buckets.captions[index] if index < len(self.buckets.captions) else ""
             painter.drawText(QRectF(area.left() + slot * index - 8, area.bottom() + 4, slot + 16, 16),
                              Qt.AlignmentFlag.AlignHCenter, caption)
@@ -661,6 +773,8 @@ class TrendPanel(QFrame):
         self.zoom_next.setText("›")
         self.zoom_next.setToolTip(_tr("查看较新区段", "Later period"))
         self.zoom_next.clicked.connect(lambda: self._zoom(1))
+        self._style_zoom_buttons()
+        theme.changed.connect(self._style_zoom_buttons)
         self.zoom_info = Label("", "caption", self)
         self.zoom_info.setObjectName("gachaTrendZoomInfo")
         zoom_row.addStretch(1)
@@ -676,6 +790,11 @@ class TrendPanel(QFrame):
         self.bucket_caption.setObjectName("gachaBucketCaption")
         self.bucket_caption.setWordWrap(True)
         layout.addWidget(self.bucket_caption)
+
+    def _style_zoom_buttons(self) -> None:
+        style = tool_button_style()
+        for button in (self.zoom_prev, self.zoom_next):
+            button.setStyleSheet(style)
 
     def _zoom(self, delta: int) -> None:
         self.line.zoom(delta)
@@ -761,4 +880,4 @@ class RatingPanel(QFrame):
 
 __all__ = ["CountLegend", "DropBucketChart", "GachaDonut", "GachaFilterBar", "GachaLineChart",
            "GachaOverview", "RatingEmblem", "RatingMetrics", "RatingPanel", "RatingStats", "RhythmBars", "TrendPanel",
-           "donut_segments", "qdate_text"]
+           "donut_segments", "qdate_text", "tool_button_style"]

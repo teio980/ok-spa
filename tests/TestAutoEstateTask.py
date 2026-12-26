@@ -7,6 +7,7 @@ from ok.core.translation import get_translations
 from ok.task.exceptions import TaskDisabledException
 from src import daily_navigation as navigation
 from src import keybindings
+from src.click_timing import CLICK_AFTER_SLEEP, CLICK_HOLD_SECONDS, CLICK_HOVER_SECONDS
 from src.estate import (ASSIST, CITY, ESTATE, HOME, INCOME, MENU, ONE_KEY, REPORT,
                         EstateAction, EstateReading, EstateRun, EstateView)
 from src.input_timing import KEY_HOLD_SECONDS
@@ -32,6 +33,7 @@ class TestAutoEstateTask(unittest.TestCase):
         task.log_info = Mock()
         task.log_warning = Mock()
         task.send_key = Mock()
+        task.move_relative = Mock()
         task.click_relative = Mock()
         task._is_foreground = lambda: True
         task.exit_is_set = Mock(return_value=False)
@@ -168,8 +170,30 @@ class TestAutoEstateTask(unittest.TestCase):
         task._observe = lambda: fresh
         action = EstateAction("click", INCOME, (370, 116), ESTATE)
         self.assertTrue(task._execute(action, run))
-        task.click_relative.assert_called_once_with(371 / 1920, 120 / 1080, after_sleep=0.35)
+        task.click_relative.assert_called_once_with(
+            371 / 1920, 120 / 1080,
+            down_time=CLICK_HOLD_SECONDS, after_sleep=CLICK_AFTER_SLEEP)
+        task.move_relative.assert_called_once_with(371 / 1920, 120 / 1080)
+        task.sleep.assert_called_once_with(CLICK_HOVER_SECONDS)
         task.send_key.assert_not_called()
+
+    def test_execute_refuses_click_when_guard_denies_after_hover(self):
+        task = self.make_task()
+        task._input_guard_check = Mock(side_effect=[
+            Mock(ok=True),
+            Mock(ok=False, code="user_input", detail="user is typing"),
+        ])
+        task._observe = lambda: reading(READY, {INCOME: (371, 120)})
+        run = EstateRun(0, step_timeout=10)
+        run.before = READY
+        run.pending = INCOME
+        action = EstateAction("click", INCOME, (370, 116), ESTATE)
+        self.assertFalse(task._execute(action, run))
+        task.move_relative.assert_called_once()
+        task.sleep.assert_called_once_with(CLICK_HOVER_SECONDS)
+        task.click_relative.assert_not_called()
+        task.send_key.assert_not_called()
+        self.assertEqual(run.outcome, "input_guard")
 
     def test_execute_allows_income_ticking_before_click_and_uses_fresh_preview(self):
         task = self.make_task()
@@ -181,7 +205,9 @@ class TestAutoEstateTask(unittest.TestCase):
         task._observe = Mock(return_value=reading(changed, {INCOME: (371, 120)}))
         self.assertTrue(task._execute(EstateAction("click", INCOME, (370, 116), ESTATE), run))
         self.assertEqual(run.before, changed)
-        task.click_relative.assert_called_once_with(371 / 1920, 120 / 1080, after_sleep=0.35)
+        task.click_relative.assert_called_once_with(
+            371 / 1920, 120 / 1080,
+            down_time=CLICK_HOLD_SECONDS, after_sleep=CLICK_AFTER_SLEEP)
         self.assertIn("Preview refreshed immediately before the claim", run.report())
         task._observe.assert_called_once()
 
@@ -198,9 +224,12 @@ class TestAutoEstateTask(unittest.TestCase):
         ])
         self.assertTrue(task._execute(EstateAction("click", INCOME, (370, 116), ESTATE), run))
         self.assertEqual(task._observe.call_count, 2)
-        task.sleep.assert_called_once_with(0.15)
+        task.sleep.assert_any_call(0.15)
+        self.assertIn(CLICK_HOVER_SECONDS, [call.args[0] for call in task.sleep.call_args_list])
         self.assertEqual(run.before, changed)
-        task.click_relative.assert_called_once_with(371 / 1920, 120 / 1080, after_sleep=0.35)
+        task.click_relative.assert_called_once_with(
+            371 / 1920, 120 / 1080,
+            down_time=CLICK_HOLD_SECONDS, after_sleep=CLICK_AFTER_SLEEP)
 
     def test_execute_refuses_when_income_rate_changed_before_click(self):
         task = self.make_task()
@@ -273,7 +302,9 @@ class TestAutoEstateTask(unittest.TestCase):
         task._observe = lambda: reading(claimed, {ASSIST: (1843, 170)})
         action = EstateAction("click", ASSIST, (1841, 169), ESTATE)
         self.assertTrue(task._execute(action, run))
-        task.click_relative.assert_called_once_with(1843 / 1920, 170 / 1080, after_sleep=0.35)
+        task.click_relative.assert_called_once_with(
+            1843 / 1920, 170 / 1080,
+            down_time=CLICK_HOLD_SECONDS, after_sleep=CLICK_AFTER_SLEEP)
 
         task = self.make_task()
         run = EstateRun(0, step_timeout=10)
@@ -288,7 +319,9 @@ class TestAutoEstateTask(unittest.TestCase):
         task._observe = lambda: reading(EstateView(REPORT), {ONE_KEY: (1217, 990)})
         action = EstateAction("click", ONE_KEY, (1219, 988), REPORT)
         self.assertTrue(task._execute(action, run))
-        task.click_relative.assert_called_once_with(1217 / 1920, 990 / 1080, after_sleep=0.35)
+        task.click_relative.assert_called_once_with(
+            1217 / 1920, 990 / 1080,
+            down_time=CLICK_HOLD_SECONDS, after_sleep=CLICK_AFTER_SLEEP)
 
         task = self.make_task()
         run = EstateRun(0, step_timeout=10)

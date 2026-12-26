@@ -46,8 +46,6 @@ class CoffeeSession(ForegroundSession):
 
     EXIT_ERROR = CoffeeExit
     NOT_FOREGROUND_MESSAGE = "游戏失去焦点或任务已暂停，已停止"
-    CLICK_DOWN_TIME = 0.045
-    CLICK_AFTER_SLEEP = 0.08
     SCREENSHOT_PREFIX = "coffee"
     _normalize_frame = staticmethod(reference_frame)
 

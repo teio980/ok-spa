@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import cv2
 import numpy as np
 
+from src.click_timing import CLICK_AFTER_SLEEP, CLICK_HOLD_SECONDS, CLICK_HOVER_SECONDS
 from src.combat_input import combat_input
 from src.map_travel import (
     CONFIRM,
@@ -270,6 +271,8 @@ def make_task(frame):
     task._executor = executor
     task._read_frame = Mock(return_value=frame)
     task._now = Mock(return_value=1.0)
+    task.move_relative = Mock()
+    task.sleep = Mock()
     task.click_relative = Mock()
     task.info_set = Mock()
     task.log_debug = Mock()
@@ -296,11 +299,14 @@ class TestMapTask(unittest.TestCase):
         with patch.object(combat_input, "can_drive", return_value=True):
             self.assertTrue(task.run())
         self.assertEqual(task._input_guard_check.call_count, 2)
+        task.move_relative.assert_called_once()
+        task.sleep.assert_called_once_with(CLICK_HOVER_SECONDS)
         task.click_relative.assert_called_once()
         args, kwargs = task.click_relative.call_args
         self.assertAlmostEqual(args[0], 1621 / 1920)
         self.assertAlmostEqual(args[1], 988 / 1080)
-        self.assertEqual(kwargs.get("after_sleep"), 0.05)
+        self.assertEqual(kwargs, {"down_time": CLICK_HOLD_SECONDS,
+                                  "after_sleep": CLICK_AFTER_SLEEP})
         self.assertEqual(task._tracker.tries, 1)
         task.info_set.assert_called_with("Map Travel", TRAVEL)
         task.log_info.assert_called_once()

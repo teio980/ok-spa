@@ -89,6 +89,8 @@ class TestGeometryAwareClicks(unittest.TestCase):
 
     def test_task_rewards_session_maps_click_and_scroll(self):
         task = Mock()
+        task.exit_is_set.return_value = False
+        task._is_foreground.return_value = True
         session = TaskRewardsSession(task)
         session.set_frame_geometry(FrameGeometry((1280, 800), (0, 40, 1280, 760)))
         session.click(640, 0)

@@ -1,5 +1,6 @@
 import json
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, PropertyMock, patch
@@ -14,10 +15,14 @@ class TestAutoLoginTask(unittest.TestCase):
     def make_task(self):
         task = AutoLoginTask(Mock(), None)
         task.config = dict(task.default_config)
+        task.move_relative = Mock()
+        task.sleep = Mock()
         task.click_relative = Mock()
         task.info_set = Mock()
         task.log_info = Mock()
         task._is_foreground = lambda: True
+        task._input_guard_check = Mock(
+            return_value=SimpleNamespace(ok=True, code="", detail=""))
         return task
 
     def test_registered_as_default_enabled_trigger(self):
@@ -79,7 +84,10 @@ class TestAutoLoginTask(unittest.TestCase):
         with patch("src.tasks.AutoLoginTask.time.monotonic", return_value=100.0):
             self.assertTrue(task.run())
         task.find_one.assert_called_once_with(LOGIN_TEMPLATE, threshold=0.8)
-        task.click_relative.assert_called_once_with(*LOGIN_CLICK_POINT, after_sleep=0.1)
+        task.move_relative.assert_called_once_with(*LOGIN_CLICK_POINT)
+        task.sleep.assert_called_once_with(0.03)
+        task.click_relative.assert_called_once_with(
+            *LOGIN_CLICK_POINT, down_time=0.08, after_sleep=0.06)
         self.assertEqual(task._last_click_at, 100.0)
         task.log_info.assert_called_once()
         self.assertEqual(task.info_set.call_args.args, ("Last Match", "0.99"))
@@ -93,6 +101,18 @@ class TestAutoLoginTask(unittest.TestCase):
             self.assertTrue(task.run())
         self.assertEqual(task.find_one.call_count, 2)
         self.assertEqual(task.click_relative.call_count, 2)
+
+    def test_input_guard_denial_after_hover_skips_the_login_click(self):
+        task = self.make_task()
+        task.find_one = Mock(return_value=Mock(confidence=0.99))
+        task._input_guard_check = Mock(return_value=SimpleNamespace(
+            ok=False, code="user_input", detail="user is using input"))
+        with patch("src.tasks.AutoLoginTask.time.monotonic", return_value=100.0):
+            self.assertFalse(task.run())
+        task.move_relative.assert_called_once_with(*LOGIN_CLICK_POINT)
+        task.sleep.assert_called_once_with(0.03)
+        task.click_relative.assert_not_called()
+        self.assertEqual(task._last_click_at, 0)
 
     def test_skips_without_match_or_foreground(self):
         task = self.make_task()

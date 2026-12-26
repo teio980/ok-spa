@@ -9,6 +9,7 @@ import unittest
 from pathlib import Path
 
 from src import account_rotation as rotation
+from src.click_timing import CLICK_AFTER_SLEEP
 from src.account_switch import (
     AGREEMENT,
     CAPTCHA,
@@ -57,6 +58,12 @@ class FakeTask:
 
     def click_relative(self, x, y, after_sleep=0, **kwargs):
         self.clicks.append((x, y, after_sleep))
+
+    def move_relative(self, x, y):
+        pass
+
+    def sleep(self, seconds):
+        pass
 
 
 def item(label="主号", prefix="138", suffix="5678", uid="123456789"):
@@ -138,7 +145,7 @@ class ClickTests(unittest.TestCase):
         x, y, after = task.clicks[0]
         self.assertAlmostEqual(x, (600 + 320 / 2) / 1920, places=3)
         self.assertAlmostEqual(y, (500 + 44 / 2) / 1080, places=3)
-        self.assertEqual(after, 0.2)
+        self.assertEqual(after, CLICK_AFTER_SLEEP)
 
     def test_missing_box_does_not_click(self):
         task = FakeTask(full=[])

@@ -39,6 +39,7 @@ def make_task():
     task.send_key = Mock()
     task.send_key_down = Mock()
     task.send_key_up = Mock()
+    task.move_relative = Mock()
     task.click_relative = Mock()
     task.exit_is_set = Mock(return_value=False)
     task._input_guard_check = Mock(
@@ -149,7 +150,9 @@ class TestAutoRedeemCodeTask(unittest.TestCase):
 
         task.send_key.side_effect = send_key
         self.assertFalse(task._type_code("SP777"))
-        task.click_relative.assert_called_once_with(0.5, 0.486, after_sleep=0.18)
+        task.click_relative.assert_called_once_with(
+            0.5, 0.486, down_time=0.08, after_sleep=0.06)
+        task.move_relative.assert_called_once_with(0.5, 0.486)
         task.send_key_down.assert_called_once_with("ctrl")
         task.send_key_up.assert_called_once_with("ctrl")
         task.log_warning.assert_called_once()
@@ -241,7 +244,8 @@ class TestAutoRedeemCodeTask(unittest.TestCase):
         task._observe_ui = Mock(return_value=("redeem", frame(), entry, []))
         task._wait_state = Mock(return_value=("dialog", frame(), None, []))
         self.assertTrue(task._goto_dialog())
-        task.click_relative.assert_called_once_with(1629 / 1920, 898 / 1080, after_sleep=0.45)
+        task.click_relative.assert_called_once_with(
+            1629 / 1920, 898 / 1080, down_time=0.08, after_sleep=0.06)
         self.assertGreater(task.click_relative.call_args.args[0], 0.8)
         task.send_key.assert_not_called()
 
@@ -261,6 +265,18 @@ class TestAutoRedeemCodeTask(unittest.TestCase):
             return_value=SimpleNamespace(ok=False, code="blocked", detail="not now")
         )
         self.assertFalse(task._goto_dialog())
+        task.click_relative.assert_not_called()
+
+    def test_redeem_entry_rechecks_guard_after_hover_before_pressing(self):
+        task = make_task()
+        entry = box("兑换码入口", 50, 858, 1824, 85)
+        task._input_guard_check = Mock(side_effect=[
+            SimpleNamespace(ok=True, code="", detail=""),
+            SimpleNamespace(ok=False, code="user_input", detail="user is typing"),
+        ])
+        self.assertFalse(task._click_redeem_entry(entry, frame()))
+        task.move_relative.assert_called_once()
+        task.sleep.assert_called_once_with(0.03)
         task.click_relative.assert_not_called()
 
     def test_run_processes_every_code_and_reports_results(self):

@@ -34,6 +34,7 @@ from src.click_timing import (
     CLICK_AFTER_SLEEP as REWARD_CLICK_AFTER_SLEEP,
     CLICK_HOLD_SECONDS as REWARD_CLICK_HOLD_SECONDS,
     CLICK_HOVER_SECONDS as REWARD_CLICK_HOVER_SECONDS,
+    click_sequence,
 )
 from src.daily_rewards_reader import (HEIGHT, PASS, WIDTH, RewardsReader,
                                       gray, normalize_frame)
@@ -107,10 +108,26 @@ class TaskRewardsSession:
 
     def click(self, x, y):
         rx, ry = map_reference_point(x, y, (WIDTH, HEIGHT), self._frame_geometry)
-        self.task.move_relative(rx, ry)
-        self.sleep(self.CLICK_HOVER_SECONDS)
-        self.task.click_relative(rx, ry, down_time=self.CLICK_HOLD_SECONDS,
-                                 after_sleep=self.CLICK_AFTER_SLEEP)
+        click_sequence(
+            lambda: self.task.move_relative(rx, ry),
+            self.sleep,
+            self._recheck_click,
+            lambda **timing: self.task.click_relative(rx, ry, **timing),
+        )
+
+    def _recheck_click(self):
+        """Hover is not consent: stop/pause/focus/input are checked again."""
+        if self.stopped():
+            raise RewardsError(STOPPED_MESSAGE, code="stopped")
+        if not self.foreground():
+            raise RewardsError(
+                "The game window is not in the foreground; stopped without input.",
+                code="foreground")
+        ok, code, detail = self.input_ready()
+        if not ok:
+            raise RewardsError(
+                detail or "The input guard refused input.",
+                code=code or "input_guard")
 
     def press(self, key):
         self.task.send_key(key, down_time=self.KEY_HOLD_SECONDS, after_sleep=0.35)

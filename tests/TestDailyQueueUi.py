@@ -95,7 +95,7 @@ class TestDailyQueueUi(unittest.TestCase):
                                   'target': 'AutoCoffeeTask', 'enabled': True}
                 assert task.config[daily_queue.QUEUE_KEY] == page._rows
                 assert task.config[daily_queue.QUEUE_VERSION_KEY] == daily_queue.QUEUE_VERSION
-                assert page.count_label.text() == '已启用 5 / 10'
+                assert page.count_label.text() == '已启用 5 / 9'
                 assert page.reset_button.isEnabled()
                 assert '已添加' not in page.queue_error_label.text()
                 assert page.queue_error_label.isHidden()
@@ -104,27 +104,57 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert ('task', 'AutoTrainingTask') in offered
                 assert ('task', 'AutoEstateTask') in offered
 
-                # Up moves only this row; down is bounded and keeps every other row intact.
-                page._row_widgets[coffee_key].up_button.click()
+                # Only the six-dot handle reorders: press, move and release over a target.
+                from PySide6.QtCore import QEvent, QPointF, Qt
+                from PySide6.QtGui import QMouseEvent
+                coffee_row = page._row_widgets[coffee_key]
+                mail_row = page._row_widgets['builtin:mail']
+                handle = coffee_row.drag_handle
+                assert not hasattr(coffee_row, 'up_button')
+                assert not hasattr(coffee_row, 'down_button')
+                local = QPointF(handle.rect().center())
+                global_start = QPointF(handle.mapToGlobal(handle.rect().center()))
+                app.sendEvent(handle, QMouseEvent(
+                    QEvent.Type.MouseButtonPress, local, global_start,
+                    Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                    Qt.KeyboardModifier.NoModifier,
+                ))
+                app.processEvents()
+                assert page._drag_key == coffee_key
+                assert page._drag_proxy is not None
+                global_target = QPointF(mail_row.mapToGlobal(
+                    QPointF(mail_row.width() / 2, 2).toPoint()))
+                move = QMouseEvent(
+                    QEvent.Type.MouseMove,
+                    QPointF(handle.mapFromGlobal(global_target.toPoint())), global_target,
+                    Qt.MouseButton.NoButton, Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                )
+                app.sendEvent(handle, move)
+                app.processEvents()
+                app.sendEvent(handle, QMouseEvent(
+                    QEvent.Type.MouseButtonRelease,
+                    QPointF(handle.mapFromGlobal(global_target.toPoint())), global_target,
+                    Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
+                    Qt.KeyboardModifier.NoModifier,
+                ))
                 app.processEvents()
                 keys = [row['key'] for row in page._rows]
-                assert keys.index(coffee_key) == keys.index('builtin:mail') + 1
-                assert page._row_widgets[coffee_key].down_button.isEnabled()
-                page._row_widgets[coffee_key].down_button.click()
-                app.processEvents()
-                assert [row['key'] for row in page._rows] == default_keys + [coffee_key]
-                assert not page._row_widgets[coffee_key].down_button.isEnabled()
+                assert keys.index(coffee_key) == keys.index('builtin:mail') - 1, keys
+                assert page._drag_key is None
                 assert task.config[daily_queue.QUEUE_KEY] == page._rows
+                reordered_keys = default_keys[:-1] + [coffee_key, default_keys[-1]]
 
                 # The switch only changes enabled; it never removes or reorders a row.
                 page._row_widgets[coffee_key].switch.click()
                 app.processEvents()
-                assert [row['key'] for row in page._rows] == default_keys + [coffee_key]
-                assert task.config[daily_queue.QUEUE_KEY][-1]['enabled'] is False
-                assert page.count_label.text() == '已启用 4 / 10'
+                assert [row['key'] for row in page._rows] == reordered_keys
+                assert next(row for row in task.config[daily_queue.QUEUE_KEY]
+                            if row['key'] == coffee_key)['enabled'] is False
+                assert page.count_label.text() == '已启用 4 / 9'
                 page._row_widgets[coffee_key].switch.click()
                 app.processEvents()
-                assert task.config[daily_queue.QUEUE_KEY][-1]['enabled'] is True
+                assert next(row for row in task.config[daily_queue.QUEUE_KEY]
+                            if row['key'] == coffee_key)['enabled'] is True
 
                 # Removing a task leaves it re-addable; removing a built-in keeps the slot available.
                 page._row_widgets[coffee_key].remove_button.click()
@@ -177,6 +207,122 @@ class TestDailyQueueUi(unittest.TestCase):
                 page.dispose()
         ''')
 
+    def test_drag_cancel_and_locked_grip_do_not_reorder(self):
+        self._run_body(r'''
+            from PySide6.QtCore import QEvent, QPointF, Qt
+            from PySide6.QtGui import QKeyEvent, QMouseEvent
+
+            task, executor = make_task()
+            page = open_page(executor)
+            try:
+                original = [dict(row) for row in page._rows]
+                source = page._row_widgets['builtin:mail']
+                handle = source.drag_handle
+                target = page._row_widgets['builtin:training']
+
+                def mouse_event(kind, global_point, buttons, button):
+                    return QMouseEvent(
+                        kind, QPointF(handle.mapFromGlobal(global_point)),
+                        QPointF(global_point), button, buttons,
+                        Qt.KeyboardModifier.NoModifier,
+                    )
+
+                press_global = handle.mapToGlobal(handle.rect().center())
+                app.sendEvent(handle, mouse_event(
+                    QEvent.Type.MouseButtonPress, press_global,
+                    Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                ))
+                app.processEvents()
+                assert page._drag_key == 'builtin:mail'
+                dest = target.mapToGlobal(QPointF(target.width() / 2, target.height() / 2).toPoint())
+                app.sendEvent(handle, mouse_event(
+                    QEvent.Type.MouseMove, dest,
+                    Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton,
+                ))
+                app.processEvents()
+                assert page._drag_target_index == 0
+                app.sendEvent(handle, QKeyEvent(
+                    QEvent.Type.KeyPress, Qt.Key.Key_Escape, Qt.KeyboardModifier.NoModifier,
+                ))
+                app.processEvents()
+                assert page._drag_key is None
+                assert page._drag_proxy is None
+                assert page._rows == original
+                assert [row['key'] for row in page._rows] == [
+                    'builtin:training', 'builtin:estate', 'builtin:gifts',
+                    'builtin:roam', 'builtin:pass', 'builtin:plan',
+                    'builtin:activity', 'builtin:mail',
+                ]
+
+                # A running task locks the grip before any drag can start.
+                task.running = True
+                page._refresh()
+                app.processEvents()
+                handle = page._row_widgets['builtin:mail'].drag_handle
+                assert not handle.isEnabled()
+                press_global = handle.mapToGlobal(handle.rect().center())
+                app.sendEvent(handle, mouse_event(
+                    QEvent.Type.MouseButtonPress, press_global,
+                    Qt.MouseButton.LeftButton, Qt.MouseButton.LeftButton,
+                ))
+                app.processEvents()
+                assert page._drag_key is None
+                assert page._rows == original
+                task.running = False
+                page._refresh()
+                app.processEvents()
+                assert handle.isEnabled()
+            finally:
+                page.dispose()
+        ''')
+
+    def test_add_panel_hover_tip_uses_theme_palette_not_native_black_tooltip(self):
+        self._run_body(r'''
+            from PySide6.QtCore import QPointF, Qt
+            from PySide6.QtGui import QEnterEvent
+            from ok.ui.qt.kit.theme import theme, Theme
+
+            task, executor = make_task()
+            page = open_page(executor)
+            try:
+                page.add_open_button.click()
+                app.processEvents()
+                page.add_panel.search.setText('咖啡')
+                app.processEvents()
+                assert len(page.add_panel._rows) == 1
+                row = page.add_panel._rows[0]
+                tip = page.add_panel.hover_tip
+                # No native QToolTip may appear as a black system bubble.
+                assert row.toolTip() == ''
+                assert row.desc_label.toolTip() == ''
+
+                pos = QPointF(10, 10)
+                row.enterEvent(QEnterEvent(pos, pos, QPointF(row.mapToGlobal(pos.toPoint()))))
+                app.processEvents()
+                assert tip.isVisible()
+                assert '咖啡' in tip.text()
+                light = tip.styleSheet()
+                assert '#FFFFFF' in light and '#172B44' in light
+
+                theme.set_theme(Theme.DARK)
+                page._apply_theme()
+                app.processEvents()
+                row.leaveEvent(QEnterEvent(pos, pos, QPointF(row.mapToGlobal(pos.toPoint()))))
+                app.processEvents()
+                assert tip.isHidden()
+                row.enterEvent(QEnterEvent(pos, pos, QPointF(row.mapToGlobal(pos.toPoint()))))
+                app.processEvents()
+                dark = tip.styleSheet()
+                assert tip.isVisible()
+                assert '#14263D' in dark and '#F3F8FF' in dark
+                row.leaveEvent(QEnterEvent(pos, pos, QPointF(row.mapToGlobal(pos.toPoint()))))
+                app.processEvents()
+                assert tip.isHidden()
+            finally:
+                theme.set_theme(Theme.LIGHT)
+                page.dispose()
+        ''')
+
     def test_run_gating_read_only_empty_training_busy_paused_and_exclusive(self):
         self._run_body(r'''
             task, executor = make_task()
@@ -200,7 +346,7 @@ class TestDailyQueueUi(unittest.TestCase):
                     assert page.stop_button.isEnabled()
                     for widget in (
                         page._row_widgets['builtin:estate'].switch,
-                        page._row_widgets['builtin:estate'].up_button,
+                        page._row_widgets['builtin:estate'].drag_handle,
                         page._row_widgets['builtin:estate'].remove_button,
                         page.add_combo, page.add_button, page.select_all_checkbox,
                         page.reset_button, page.read_only_checkbox, page.close_game_checkbox,
@@ -249,13 +395,13 @@ class TestDailyQueueUi(unittest.TestCase):
                     page.select_all_checkbox.click()
                     app.processEvents()
                     assert all(row['enabled'] for row in task.config[daily_queue.QUEUE_KEY])
-                    assert page.count_label.text() == '已启用 10 / 10'
+                    assert page.count_label.text() == '已启用 9 / 9'
                     assert not page.run_button.isEnabled()
                     assert '还没选好副本' in page.run_button.toolTip()
                     page.select_all_checkbox.click()
                     app.processEvents()
                     assert not any(row['enabled'] for row in task.config[daily_queue.QUEUE_KEY])
-                    assert page.count_label.text() == '已启用 0 / 10'
+                    assert page.count_label.text() == '已启用 0 / 9'
                     assert not page.run_button.isEnabled()
                     assert '没有启用' in page.run_button.toolTip()
 
@@ -299,12 +445,12 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert list(page._row_widgets) == [row['key'] for row in original_rows]
 
                 # A later successful save clears the stale error and persists through Config.
-                page._row_widgets['builtin:coffee_idle'].remove_button.click()
+                page._row_widgets['builtin:gifts'].remove_button.click()
                 app.processEvents()
                 assert page.queue_error_label.isHidden()
-                assert all(row['key'] != 'builtin:coffee_idle'
+                assert all(row['key'] != 'builtin:gifts'
                            for row in task.config[daily_queue.QUEUE_KEY])
-                assert task.config[daily_queue.QUEUE_VERSION_KEY] == 1
+                assert task.config[daily_queue.QUEUE_VERSION_KEY] == daily_queue.QUEUE_VERSION
 
                 # Unknown/invalid saved data is reported, blocks running, and is never rewritten by the page.
                 task.config[daily_queue.QUEUE_KEY] = 'not a queue'
@@ -443,13 +589,246 @@ class TestDailyQueueUi(unittest.TestCase):
                 assert list(page._row_widgets)[0] == 'task:AutoCoffeeTask'
                 assert page._row_widgets['task:AutoCoffeeTask'].title_label.text() == '咖啡工坊'
                 assert page._row_widgets['builtin:estate'] is not estate
-                assert page.count_label.text() == '已启用 5 / 10'
+                assert page.count_label.text() == '已启用 5 / 9'
                 assert page.reset_button.isEnabled()
                 # A still-present selected row stays selected across the rebuild.
                 assert page._selected_key == 'builtin:estate'
                 assert page.detail_title.text() == page._row_widgets['builtin:estate'].title_label.text()
                 assert page.detail_title.text() != '日常任务'
                 assert not page.grab().isNull()
+            finally:
+                page.dispose()
+        ''')
+
+    def test_inline_add_panel_search_add_close_and_locked_state(self):
+        self._run_body(r'''
+            task, executor = make_task()
+            page = open_page(executor)
+            try:
+                page._on_row_picked('builtin:estate')
+                app.processEvents()
+                estate = page._row_widgets['builtin:estate']
+                assert bool(estate.property('selected'))
+                assert page.right_stack.currentWidget() is page.detail_card
+                assert page.detail_description.isVisible()
+                assert page.detail_description.text()
+                assert page.add_open_button.isEnabled()
+
+                # The + button opens an inline Add Task panel, clears the visual
+                # row selection while browsing, and focuses the search field.
+                page.add_open_button.click()
+                app.processEvents()
+                assert page._add_panel_open
+                assert page.right_stack.currentWidget() is page.add_panel
+                assert not bool(estate.property('selected'))
+                assert not hasattr(estate, 'up_button')
+                assert not bool(page.overview_button.property('selected'))
+                assert page.add_panel.search.hasFocus()
+                assert all(not bool(row.property('selected')) for row in page._row_widgets.values())
+
+                # Search filters across title/description, and an unmatched query
+                # shows a real empty state instead of a blank panel.
+                page.add_panel.search.setText('咖啡')
+                app.processEvents()
+                matches = [(row.kind, row.target) for row in page.add_panel._rows]
+                assert matches == [('task', 'AutoCoffeeTask')], matches
+                coffee_row = page.add_panel._rows[0]
+                assert coffee_row.desc_label.fullText().startswith('清理咖啡营业')
+                page.add_panel.search.setText('完全没有这个任务')
+                app.processEvents()
+                assert page.add_panel._rows == []
+                empty = page.add_panel.items_layout.itemAt(0).widget()
+                assert '没有找到匹配的任务' in empty.text()
+
+                # Adding from the result row still persists through daily_queue,
+                # stays in the inline panel, and reveals the new row on Done.
+                page.add_panel.search.setText('AutoCoffeeTask')
+                app.processEvents()
+                assert [(row.kind, row.target) for row in page.add_panel._rows] == [
+                    ('task', 'AutoCoffeeTask')]
+                page.add_panel._rows[0].add_button.click()
+                app.processEvents()
+                key = 'task:AutoCoffeeTask'
+                assert key in page._row_widgets
+                assert task.config[daily_queue.QUEUE_KEY][-1]['key'] == key
+                assert task.config[daily_queue.QUEUE_KEY][-1]['enabled'] is True
+                assert page._selected_key == key
+                assert page._add_panel_open
+                assert page.right_stack.currentWidget() is page.add_panel
+                assert not bool(page._row_widgets[key].property('selected'))
+                # The added task is no longer offered; the panel shows its empty state.
+                assert all(row.target != 'AutoCoffeeTask' for row in page.add_panel._rows)
+                page.add_panel.done_button.click()
+                app.processEvents()
+                assert not page._add_panel_open
+                assert page.right_stack.currentWidget() is page.detail_card
+                assert bool(page._row_widgets[key].property('selected'))
+                assert page.detail_title.text() == '咖啡工坊'
+                assert page.detail_description.text().startswith('清理咖啡营业')
+                assert page._row_widgets[key].drag_handle.isVisible()
+                assert page.detail_card.isVisible()
+                assert page.detail_description.text().startswith('清理咖啡营业')
+
+                # A busy task locks the + action and refuses to open the panel.
+                task.running = True
+                page._refresh()
+                app.processEvents()
+                assert not page.add_open_button.isEnabled()
+                page._open_add_panel()
+                assert not page._add_panel_open
+                assert page.right_stack.currentWidget() is page.detail_card
+                task.running = False
+                page._refresh()
+                app.processEvents()
+                assert page.add_open_button.isEnabled()
+            finally:
+                page.dispose()
+        ''')
+
+    def test_visual_states_ellipsis_detail_panels_and_theme_switch(self):
+        self._run_body(r'''
+            from PySide6.QtCore import Qt
+            from ok.ui.qt.kit.theme import theme, Theme
+
+            task, executor = make_task()
+            page = open_page(executor)
+            try:
+                # Remove is transient; the dedicated grip is always present.
+                for key, widget in page._row_widgets.items():
+                    assert not hasattr(widget, 'up_button'), key
+                    assert not hasattr(widget, 'down_button'), key
+                    assert widget.drag_handle.isVisible(), key
+                    assert widget.drag_handle.isEnabled(), key
+                    assert widget.remove_button.isHidden(), key
+                assert page.detail_card.isVisible()
+                assert page.detail_description.text()
+                assert page.training_panel.isHidden() and page.gift_panel.isHidden()
+
+                # The caption is always elided cleanly, including when the hover
+                # actions appear and shrink its available width.
+                estate = page._row_widgets['builtin:training']
+                before_text = estate.description_label.text()
+                assert before_text.endswith('…'), before_text
+                estate.set_selected(True)
+                app.processEvents()
+                after_text = estate.description_label.text()
+                assert after_text.endswith('…'), after_text
+                assert len(after_text) < len(before_text)
+                assert estate.description_label.fontMetrics().horizontalAdvance(after_text) <= estate.description_label.width() + 1
+                assert estate.drag_handle.isVisible()
+                assert estate.remove_button.isVisible()
+                estate.set_selected(False)
+                app.processEvents()
+                assert estate.description_label.text() == before_text
+                assert estate.drag_handle.isVisible()
+                assert estate.remove_button.isHidden()
+
+                # The tri-state master switch reports 4/9 as partial, then all
+                # on / all off; the partial state is distinct from checked.
+                checkbox = page.select_all_checkbox
+                assert checkbox.checkState() == Qt.CheckState.PartiallyChecked
+                assert page.count_label.text() == '已启用 4 / 8'
+                checkbox.click()
+                app.processEvents()
+                assert checkbox.checkState() == Qt.CheckState.Checked
+                checkbox.click()
+                app.processEvents()
+                assert checkbox.checkState() == Qt.CheckState.Unchecked
+
+                # Each detail variant swaps the right-hand content without
+                # leaving two option panels visible at once.
+                page._on_row_picked('builtin:training')
+                app.processEvents()
+                assert page.training_panel.isVisible()
+                assert not page.gift_panel.isVisible()
+                assert page.detail_card.isVisible()
+                page._on_row_picked('builtin:gifts')
+                app.processEvents()
+                assert page.gift_panel.isVisible()
+                assert not page.training_panel.isVisible()
+                assert page.detail_card.isVisible()
+                page._on_row_picked('builtin:roam')
+                app.processEvents()
+                assert page.detail_card.isVisible()
+                assert page.detail_title.text()
+                assert page.detail_description.text()
+                assert not page.training_panel.isVisible() and not page.gift_panel.isVisible()
+                page._on_overview_picked()
+                app.processEvents()
+                assert page._selected_key is None
+                assert page.detail_title.text() == '日常任务'
+                assert bool(page.overview_button.property('selected'))
+
+                # Both palettes paint without errors and the page remains usable.
+                assert not page.grab().isNull()
+                theme.set_theme(Theme.DARK)
+                page._apply_theme()
+                app.processEvents()
+                assert not page.grab().isNull()
+                assert page.detail_card.isVisible()
+                assert page.detail_description.isVisible()
+                theme.set_theme(Theme.LIGHT)
+                page._apply_theme()
+                app.processEvents()
+                assert not page.grab().isNull()
+            finally:
+                page.dispose()
+        ''')
+
+    def test_page_uses_native_queue_controls_instead_of_custom_glass_widgets(self):
+        self._run_body(r'''
+            from PySide6.QtWidgets import QCheckBox, QPushButton
+
+            task, executor = make_task()
+            page = open_page(executor)
+            try:
+                from ok.ui.qt.kit import Button as KitButton
+                # Queue chrome is plain Qt again: no custom-drawn check marks,
+                # switches, glass cards or emoji guide panel. The two queue
+                # icon actions use the framework's own Button subclass.
+                assert isinstance(page.add_open_button, QPushButton)
+                assert isinstance(page.add_open_button, KitButton)
+                assert isinstance(page.overview_button, QPushButton)
+                assert isinstance(page.overview_button, KitButton)
+                assert type(page.select_all_checkbox) is QCheckBox
+                assert page.select_all_checkbox.isTristate()
+                assert type(page.read_only_checkbox) is QCheckBox
+                assert type(page.close_game_checkbox) is QCheckBox
+                assert not hasattr(page, 'guide_panel')
+                assert not hasattr(page, 'detail_icon')
+                for key, widget in page._row_widgets.items():
+                    assert type(widget.switch) is QCheckBox, key
+                    assert widget.switch.objectName() == 'dailyRoutineCheck'
+                    assert widget.title_label.objectName() == 'dailyRoutineTitle'
+                    assert widget.description_label.objectName() == 'dailyRoutineSubtitle'
+                    assert type(widget.drag_handle).__name__ == '_DragHandle'
+                    # The grip has its own layout slot left of the checkbox:
+                    # their hit areas never intersect, so the check stays clickable.
+                    grip = widget.drag_handle.geometry()
+                    switch = widget.switch.geometry()
+                    assert grip.right() < switch.left(), (key, grip, switch)
+                    assert not grip.intersects(switch), (key, grip, switch)
+                    center = widget.switch.rect().center()
+                    hit = widget.childAt(widget.switch.mapTo(widget, center))
+                    assert hit is widget.switch, (key, type(hit).__name__)
+                # Toggling a row's native checkbox still persists through daily_queue.
+                estate = page._row_widgets['builtin:estate']
+                assert estate.switch.isChecked() is True
+                estate.switch.click()
+                app.processEvents()
+                entry = next(
+                    e for e in task.config[daily_queue.QUEUE_KEY]
+                    if e['key'] == 'builtin:estate'
+                )
+                assert entry['enabled'] is False
+                assert estate.switch.isChecked() is False
+                # Selecting the row shows its description in the plain detail card.
+                page._on_row_picked('builtin:estate')
+                app.processEvents()
+                assert page.detail_card.isVisible()
+                assert page.detail_description.isVisible()
+                assert page.detail_title.text()
+                assert len(page.detail_description.text()) > 10
             finally:
                 page.dispose()
         ''')

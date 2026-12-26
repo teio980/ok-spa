@@ -21,6 +21,7 @@ import time
 
 from ok import Logger
 
+from src.click_timing import click_task_relative
 from src.account_switch import (
     AGREEMENT,
     CAPTCHA,
@@ -167,11 +168,18 @@ def _click_box(task, box, *, what):
     try:
         x = box.x + max(1, box.width) / 2
         y = box.y + max(1, box.height) / 2
-        task.click_relative(
-            x / max(1, task.width), y / max(1, task.height), after_sleep=0.2,
+        check = getattr(task, "_input_guard_check", None)
+        sent = click_task_relative(
+            task,
+            x / max(1, task.width),
+            y / max(1, task.height),
+            recheck=check if callable(check) else None,
         )
     except Exception as error:  # noqa: BLE001 - a refused input stops the rotation
         logger.warning(f"account rotation: could not click {what}: {error}")
+        return False
+    if not sent:
+        logger.warning(f"account rotation: input guard refused click on {what}")
         return False
     logger.info(f"account rotation: clicked {what}")
     return True

@@ -829,7 +829,8 @@ class TestTaskRewardsSession(unittest.TestCase):
         task.move_relative.assert_called_once_with(0.5, 0.5)
         task.sleep.assert_called_once_with(TaskRewardsSession.CLICK_HOVER_SECONDS)
         task.click_relative.assert_called_once_with(
-            0.5, 0.5, down_time=TaskRewardsSession.CLICK_HOLD_SECONDS, after_sleep=0.35)
+            0.5, 0.5, down_time=TaskRewardsSession.CLICK_HOLD_SECONDS,
+            after_sleep=TaskRewardsSession.CLICK_AFTER_SLEEP)
         self.assertGreaterEqual(TaskRewardsSession.CLICK_HOLD_SECONDS, 0.08)
         session.press("esc")
         task.send_key.assert_called_once_with(
@@ -839,6 +840,23 @@ class TestTaskRewardsSession(unittest.TestCase):
         self.assertGreaterEqual(TaskRewardsSession.KEY_HOLD_SECONDS, 0.15)
         self.assertFalse(session.stopped())
         self.assertTrue(session.foreground())
+
+    def test_adapter_stop_during_hover_cancels_the_press(self):
+        task = Mock()
+        task.exit_is_set.return_value = False
+        task._is_foreground.return_value = True
+        session = TaskRewardsSession(task)
+
+        def stop_during_hover(seconds):
+            task.exit_is_set.return_value = True
+
+        task.sleep.side_effect = stop_during_hover
+        with self.assertRaisesRegex(RewardsError, "stopped") as raised:
+            session.click(640, 360)
+        self.assertEqual(raised.exception.code, "stopped")
+        task.move_relative.assert_called_once_with(0.5, 0.5)
+        task.sleep.assert_called_once_with(TaskRewardsSession.CLICK_HOVER_SECONDS)
+        task.click_relative.assert_not_called()
 
     def test_failure_screenshot_uses_task_capture_with_section_code(self):
         task = Mock()
@@ -987,7 +1005,7 @@ class TestAutoDailyRewardsIntegration(unittest.TestCase):
         report = self.saved_report()
         self.assertEqual(len(report["modules"]), 1)
         self.assertIn(
-            "Disabled daily steps: roam, pass, plan, activity, mail, training, gifts, coffee_idle.",
+            "Disabled daily steps: roam, pass, plan, activity, mail, training, gifts.",
             report["message"],
         )
 

@@ -48,8 +48,6 @@ class CardSession(ForegroundSession):
 
     EXIT_ERROR = CardGameExit
     NOT_FOREGROUND_MESSAGE = "游戏不在前台（失去焦点或被暂停），稍后重试"
-    CLICK_DOWN_TIME = 0.06
-    CLICK_AFTER_SLEEP = 0.08
     SCREENSHOT_PREFIX = "cardgame"
     _normalize_frame = staticmethod(reference_frame)
 

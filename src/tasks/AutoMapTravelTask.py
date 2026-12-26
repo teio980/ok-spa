@@ -1,6 +1,7 @@
 """Trigger task: assist with fast travel while the player browses the map."""
 from __future__ import annotations
 
+from src.click_timing import click_task_relative
 from src.combat_input import combat_input
 from src.map_travel import (
     REFERENCE_HEIGHT,
@@ -58,15 +59,12 @@ class AutoMapTravelTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
         fresh = self._read_frame()
         if fresh is None or not self._tracker.still(fresh, name):
             return False
-        guard = self._input_guard_check()
-        if not guard.ok:
-            self.log_debug(f"Map travel click skipped: {guard.code}")
-            return False
         try:
-            self.click_relative(
+            sent = click_task_relative(
+                self,
                 point[0] / REFERENCE_WIDTH,
                 point[1] / REFERENCE_HEIGHT,
-                after_sleep=0.05,
+                recheck=self._confirm_map_click,
             )
         except Exception as error:
             # The click was not confirmed as sent, so it does not count as an
@@ -77,7 +75,16 @@ class AutoMapTravelTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
                 "will retry only if the same target is still shown."
             )
             return False
+        if not sent:
+            return False
         self._tracker.clicked(self._now(), name)
         self.info_set("Map Travel", name)
         self.log_info(f"Map travel: clicked '{name}'.", notify=False)
+        return True
+
+    def _confirm_map_click(self):
+        guard = self._input_guard_check()
+        if not guard.ok:
+            self.log_debug(f"Map travel click skipped: {guard.code}")
+            return False
         return True

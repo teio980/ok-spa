@@ -54,7 +54,14 @@ class GachaArtBridge(QObject):
 
     def __init__(self, store: GachaArtStore | None = None, parent=None, *, online: bool = False):
         super().__init__(parent)
-        self.store = store if store is not None else GachaArtStore(allow_network=online)
+        if store is None:
+            self.store = GachaArtStore(allow_network=online)
+        else:
+            # 显式传入的 store 是 allow_network 的唯一事实来源。调用方要求联网
+            # （online=True）却给了离线 store 时直接拒绝，而不是静默保持离线。
+            if online and not bool(getattr(store, "allow_network", False)):
+                raise ValueError("GachaArtBridge(online=True) requires a store with allow_network=True")
+            self.store = store
         self._executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="gacha-art-ui")
         self._lock = threading.RLock()
         self._cache: OrderedDict[str, QPixmap] = OrderedDict()
@@ -295,17 +302,15 @@ class GachaPortraitFrame(QWidget):
         painter.setOpacity(self._opacity)
         img_w, img_h = float(self._pixmap.width()), float(self._pixmap.height())
         try:
-            fx, fy = framing(self._focus, self._banner)
+            fx, fy, height = framing(self._focus, self._banner)
         except Exception:
-            fx, fy = SILVER_FALLBACK_FOCUS["portrait" if self._banner else "avatar"]
-            fx, fy = float(fx), float(fy)
+            fx, fy, height = SILVER_FALLBACK_FOCUS["portrait" if self._banner else "avatar"]
+        fx, fy, height = float(fx), float(fy), float(height)
         # Upstream: h = focus.h in logical px, w = img_w * h / img_h, then
-        # centre the focus point in the frame.  We keep the frame height as the
-        # logical reference so the picture fills the header vertically.
-        height = frame_h
+        # centre the focus point in the frame.
         width = img_w * height / img_h if img_h else 0.0
-        dx = frame_w / 2.0 - float(fx) / 100.0 * width
-        dy = frame_h / 2.0 - float(fy) / 100.0 * height
+        dx = frame_w / 2.0 - fx / 100.0 * width
+        dy = frame_h / 2.0 - fy / 100.0 * height
         painter.drawPixmap(QRectF(dx, dy, width, height), self._pixmap, QRectF(0, 0, img_w, img_h))
         painter.resetTransform()
         if self._banner:
@@ -314,10 +319,12 @@ class GachaPortraitFrame(QWidget):
             painter.setOpacity(1.0)
             from PySide6.QtGui import QLinearGradient
             fade = QLinearGradient(0, frame_h / 2, frame_w, frame_h / 2)
-            fade.setColorAt(0.02, QColor(0, 0, 0, 255))
-            fade.setColorAt(0.36, QColor(0, 0, 0, 0))
-            fade.setColorAt(0.74, QColor(0, 0, 0, 0))
-            fade.setColorAt(0.99, QColor(0, 0, 0, 255))
+            # CSS mask: transparent 2%, opaque 36%..74%, transparent 99%.
+            # DestinationIn keeps the artwork in proportion to the mask alpha.
+            fade.setColorAt(0.02, QColor(0, 0, 0, 0))
+            fade.setColorAt(0.36, QColor(0, 0, 0, 255))
+            fade.setColorAt(0.74, QColor(0, 0, 0, 255))
+            fade.setColorAt(0.99, QColor(0, 0, 0, 0))
             painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
             painter.fillRect(rect, fade)
         return

@@ -1108,7 +1108,8 @@ GIFT_STEP_ID = "gifts"
 FOOTPRINT_STEP_IDS = ("roam", "footprint")
 
 DAILY_ORDER_VERSION_KEY = "Daily Plan Version"
-GIFT_ORDER_VERSION = 7
+GIFT_ORDER_VERSION = 8
+_RETIRED_GIFT_ORDER_STEPS = frozenset({"coffee_idle"})
 
 # The retired default put the gift step after the footprint step.
 LEGACY_DEFAULT_DAILY_ORDER: tuple[str, ...] = (
@@ -1142,8 +1143,12 @@ def place_gifts_before_footprint(
     return tuple(steps)
 
 
-# Fresh-install order: gift before roam/footprint.
-DAILY_DEFAULT_ORDER: tuple[str, ...] = place_gifts_before_footprint(LEGACY_DEFAULT_DAILY_ORDER)
+# Fresh-install order: gift before roam/footprint; the retired idle-coffee
+# cleanup step is no longer part of any daily order.
+DAILY_DEFAULT_ORDER: tuple[str, ...] = tuple(
+    step for step in place_gifts_before_footprint(LEGACY_DEFAULT_DAILY_ORDER)
+    if step not in _RETIRED_GIFT_ORDER_STEPS
+)
 DEFAULT_DAILY_ORDER = DAILY_DEFAULT_ORDER
 
 
@@ -1177,19 +1182,30 @@ def migrate_daily_order(order: Iterable[str] | None, version: int = 0) -> DailyO
     except (TypeError, ValueError):
         known_version = 0
     if known_version >= GIFT_ORDER_VERSION:
-        steps = DAILY_DEFAULT_ORDER if order is None else tuple(order)
+        if order is None:
+            # No saved order on an already-migrated install: the fresh
+            # default is canonical and nothing needs rewriting.
+            return DailyOrderMigration(DAILY_DEFAULT_ORDER, known_version, False, False)
+        original = tuple(order)
+        steps = tuple(
+            step for step in original if step not in _RETIRED_GIFT_ORDER_STEPS
+        )
         # Never lower a marker written by a newer version.
-        return DailyOrderMigration(steps, known_version, False, False)
+        return DailyOrderMigration(steps, known_version, steps != original, False)
     if order is None:
         return DailyOrderMigration(DAILY_DEFAULT_ORDER, GIFT_ORDER_VERSION, True, False)
-    steps = tuple(order)
+    original = tuple(order)
+    steps = tuple(step for step in original if step not in _RETIRED_GIFT_ORDER_STEPS)
     for legacy in _LEGACY_DEFAULT_ORDERS:
-        if steps == legacy:
-            new_order = place_gifts_before_footprint(legacy)
+        if original == legacy:
+            new_order = tuple(
+                step for step in place_gifts_before_footprint(legacy)
+                if step not in _RETIRED_GIFT_ORDER_STEPS
+            )
             return DailyOrderMigration(
                 new_order,
                 GIFT_ORDER_VERSION,
                 new_order != steps,
                 True,
             )
-    return DailyOrderMigration(steps, GIFT_ORDER_VERSION, False, False)
+    return DailyOrderMigration(steps, GIFT_ORDER_VERSION, steps != original, False)

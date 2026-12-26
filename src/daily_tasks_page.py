@@ -7,16 +7,18 @@ here.
 """
 from __future__ import annotations
 
-from PySide6.QtCore import QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QRectF, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtGui import QColor, QPainter, QPalette, QPen
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QScrollArea, QSizePolicy,
-    QVBoxLayout, QWidget,
+    QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+    QSizePolicy, QStackedWidget, QVBoxLayout, QWidget,
 )
 
 from ok import og
 from ok.ui.qt.Communicate import communicate
-from ok.ui.qt.kit import Button, Card, Label, icon as kit_icon
-from ok.ui.qt.kit.theme import rgba, set_style_property, theme
+from ok.ui.qt.kit import Button, Label
+from ok.ui.qt.kit.cards import Card
+from ok.ui.qt.kit.theme import set_style_property, theme
 from ok.ui.qt.tasks.tasks_page import start_pending, start_task, stop_task
 from ok.ui.qt.widget.CustomTab import CustomTab
 from src import daily_queue, training_options, training_queue
@@ -26,9 +28,9 @@ from src.daily_plan import (
     STEP_CONFIG_KEYS, VERSION_KEY, enabled_steps, step_reason_key, step_state_key,
 )
 from src.daily_plan_panel import (
-    DailyOverviewRow, Separator, _RESULT_VIEWS, _result_color, _result_tooltip,
-    _tr,
+    DailyOverviewRow, _RESULT_VIEWS, _result_color, _result_tooltip, _tr,
 )
+from src.daily_tasks_widgets import AddTaskPanel
 from src.daily_training_panel import DailyTrainingOptions
 from src.game_close import CLOSE_AFTER_DAILY_KEY
 from src.task_icons import task_icon
@@ -95,12 +97,150 @@ def _default_display_config() -> dict:
     return config
 
 
+_TASK_DESCRIPTIONS = {
+    "AutoCoffeeTask": (
+        "清理咖啡营业并处理小游戏；完成后返回大世界或主菜单。",
+        "Clear the coffee shop business and its minigame, then return to the world or main menu.",
+    ),
+    "AutoTrainingTask": (
+        "单独补刷一轮历练；副本与配队沿用自动历练的设置。",
+        "Run one extra training round, using the Auto Training dungeon and squad settings.",
+    ),
+    "AutoEstateTask": (
+        "单独核对并领取地产收益；完成后返回大世界或主菜单。",
+        "Check and claim estate rewards on its own, then return to the world or main menu.",
+    ),
+}
+
+
+def _task_description(task_id: str) -> str:
+    text = _TASK_DESCRIPTIONS.get(str(task_id))
+    if text is not None:
+        return _tr(text[0], text[1])
+    return _tr(
+        "独立手动任务：加入后按队列顺序单独运行，结束后由队列统一返回安全页。",
+        "Standalone manual task: runs in queue order and exits safely afterwards.",
+    )
+
+
+class _DragHandle(QWidget):
+    """A dedicated six-dot grip.  Only this widget starts a queue reorder."""
+
+    def __init__(self, row: "_QueueRow"):
+        super().__init__(row)
+        self._row = row
+        self._dragging = False
+        self._hovered = False
+        self.setFixedSize(18, 32)
+        self.setObjectName("dailyRoutineGrip")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAccessibleName(_tr("拖动排序手柄", "Reorder handle"))
+
+    def _page(self):
+        return self._row._page()
+
+    def end_drag(self) -> None:
+        was_dragging = self._dragging
+        self._dragging = False
+        if was_dragging and QWidget.mouseGrabber() is self:
+            self.releaseMouse()
+        self.unsetCursor()
+
+    def paintEvent(self, event) -> None:
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        if not self.isEnabled():
+            painter.setOpacity(0.38)
+        painter.setPen(Qt.PenStyle.NoPen)
+        tone = "text_secondary" if self._hovered and self.isEnabled() else "text_tertiary"
+        painter.setBrush(theme.color(tone))
+        center_x = self.width() / 2.0
+        center_y = self.height() / 2.0
+        for row_index in range(3):
+            for column_index in range(2):
+                painter.drawEllipse(
+                    QRectF(center_x - 4.6 + column_index * 6.0,
+                           center_y - 6.0 + row_index * 6.0 - 1.35, 2.7, 2.7)
+                )
+        painter.end()
+
+    def enterEvent(self, event) -> None:
+        self._hovered = True
+        if self.isEnabled():
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hovered = False
+        if not self._dragging:
+            self.unsetCursor()
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton and self.isEnabled():
+            page = self._page()
+            if page is not None and page.start_drag(self._row.key, event.globalPosition().toPoint()):
+                self._dragging = True
+                self.setCursor(Qt.CursorShape.ClosedHandCursor)
+                if QWidget.mouseGrabber() is not self:
+                    self.grabMouse()
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._dragging and event.buttons() & Qt.MouseButton.LeftButton:
+            page = self._page()
+            if page is not None:
+                page.move_drag(event.globalPosition().toPoint())
+            event.accept()
+            return
+        if self.isEnabled():
+            self.setCursor(Qt.CursorShape.OpenHandCursor)
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._dragging and event.button() == Qt.MouseButton.LeftButton:
+            page = self._page()
+            if page is not None:
+                page.move_drag(event.globalPosition().toPoint())
+                page.finish_drag(commit=True)
+            self.end_drag()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def event(self, event) -> bool:
+        handled = super().event(event)
+        if (event.type() == QEvent.Type.UngrabMouse
+                and self._dragging and QWidget.mouseGrabber() is not self):
+            page = self._page()
+            if page is not None:
+                page.cancel_drag()
+            self._dragging = False
+            self.unsetCursor()
+        return handled
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key.Key_Escape and self._dragging:
+            page = self._page()
+            if page is not None:
+                page.cancel_drag()
+            self.end_drag()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
 class _QueueRow(QFrame):
-    """One compact queue row with a real switch, status mark and row actions."""
+    """One queue row: a native checkbox, a dedicated grip and a hover remove action."""
 
     picked = Signal(str)
     enabled_changed = Signal(str, bool)
-    shift_requested = Signal(str, int)
     remove_requested = Signal(str)
 
     def __init__(self, row: dict, title: str, description: str,
@@ -112,16 +252,29 @@ class _QueueRow(QFrame):
         self._result_key = None
         self._result_state = ""
         self._result_reason = ""
+        self._hovered = False
+        self._focused = False
+        self._dragging = False
+        self._drop_before = False
+        self._drop_after = False
         self.setObjectName("dailyRoutineRow")
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setMouseTracking(True)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        self.setFixedHeight(56)
         set_style_property(self, "selected", False)
+        set_style_property(self, "hovered", False)
 
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(8, 6, 8, 6)
-        layout.setSpacing(6)
+        layout.setContentsMargins(8, 4, 6, 4)
+        layout.setSpacing(8)
+        # The grip owns its own layout slot so it never covers the checkbox.
+        self.drag_handle = _DragHandle(self)
+        layout.addWidget(self.drag_handle, 0, Qt.AlignmentFlag.AlignVCenter)
         self.switch = QCheckBox(self)
         self.switch.setObjectName("dailyRoutineCheck")
+        self.switch.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.switch.setChecked(bool(row["enabled"]))
         self.switch.stateChanged.connect(
             lambda state: self.enabled_changed.emit(
@@ -130,13 +283,26 @@ class _QueueRow(QFrame):
         )
         layout.addWidget(self.switch, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.title_label = Label(title, "strong", self)
-        self.title_label.setAttribute(
-            Qt.WidgetAttribute.WA_TransparentForMouseEvents, True,
-        )
-        self.title_label.setSizePolicy(QSizePolicy.Policy.Expanding,
+        text_box = QVBoxLayout()
+        text_box.setContentsMargins(0, 0, 0, 0)
+        text_box.setSpacing(1)
+        self.title_label = QLabel(title, self)
+        self.title_label.setObjectName("dailyRoutineTitle")
+        self.title_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.title_label.setSizePolicy(QSizePolicy.Policy.Ignored,
                                        QSizePolicy.Policy.Preferred)
-        layout.addWidget(self.title_label, 1, Qt.AlignmentFlag.AlignVCenter)
+        self.title_label.setMinimumWidth(20)
+        self.title_label.setToolTip(description)
+        self.description_label = QLabel(self)
+        self.description_label.setObjectName("dailyRoutineSubtitle")
+        self.description_label.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.description_label.setSizePolicy(QSizePolicy.Policy.Ignored,
+                                              QSizePolicy.Policy.Preferred)
+        self.description_label.setMinimumWidth(20)
+        self.description_label.installEventFilter(self)
+        text_box.addWidget(self.title_label)
+        text_box.addWidget(self.description_label)
+        layout.addLayout(text_box, 1)
 
         self.result_label = QLabel(self)
         self.result_label.setObjectName("dailyStepResult")
@@ -148,32 +314,93 @@ class _QueueRow(QFrame):
         self.result_label.hide()
         layout.addWidget(self.result_label, 0, Qt.AlignmentFlag.AlignVCenter)
 
-        self.up_button = Button(
-            _tr("上移", "Up"), variant="subtle", size="small", parent=self,
-        )
-        self.down_button = Button(
-            _tr("下移", "Down"), variant="subtle", size="small", parent=self,
-        )
         self.remove_button = Button(
-            _tr("移除", "Remove"), variant="subtle", size="small", parent=self,
+            "", icon="x", variant="subtle", size="small", parent=self,
         )
-        self.up_button.clicked.connect(lambda: self.shift_requested.emit(self.key, -1))
-        self.down_button.clicked.connect(lambda: self.shift_requested.emit(self.key, 1))
+        self.remove_button.setObjectName("dailyQueueRowRemove")
+        self.remove_button.setAccessibleName(_tr("移除", "Remove"))
+        self.remove_button.setToolTip(_tr("移除", "Remove"))
         self.remove_button.clicked.connect(lambda: self.remove_requested.emit(self.key))
-        for button in (self.up_button, self.down_button, self.remove_button):
-            layout.addWidget(button, 0, Qt.AlignmentFlag.AlignVCenter)
+        layout.addWidget(self.remove_button, 0, Qt.AlignmentFlag.AlignVCenter)
 
         self._index = index
         self._total = total
         self._editing = False
         self._lock_reason = ""
         self._sync_controls(row["enabled"])
+        self._elide_description()
+        # The remove action starts hidden; hover, keyboard focus or selection
+        # reveals it.  The drag grip is always the only reorder control.
+        self._update_actions()
         self.title_label.setToolTip(description)
         self.setToolTip(description)
+
+    def _elide_description(self) -> None:
+        width = max(20, self.description_label.width())
+        elided = self.description_label.fontMetrics().elidedText(
+            self._description, Qt.TextElideMode.ElideRight, width,
+        )
+        self.description_label.setText(elided)
+
+    def eventFilter(self, watched, event) -> bool:
+        if watched is self.description_label and event.type() == QEvent.Type.Resize:
+            # Hover actions take width from the caption without resizing the
+            # card itself; re-elide whenever the caption changes width so the
+            # trailing ellipsis never disappears.
+            self._elide_description()
+        return super().eventFilter(watched, event)
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        self._elide_description()
+
+    def _page(self):
+        page = self.parentWidget()
+        while page is not None:
+            if hasattr(page, "_row_widgets"):
+                return page
+            page = page.parentWidget()
+        return None
+
+    def _set_hovered(self, hovered: bool) -> None:
+        self._hovered = hovered
+        if bool(self.property("hovered")) != hovered:
+            set_style_property(self, "hovered", hovered)
+
+    def enterEvent(self, event) -> None:
+        self._set_hovered(True)
+        self._update_actions()
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._set_hovered(False)
+        self._update_actions()
+        self.update()
+        super().leaveEvent(event)
+
+    def focusInEvent(self, event) -> None:
+        self._focused = True
+        self._update_actions()
+        self.update()
+        super().focusInEvent(event)
+
+    def focusOutEvent(self, event) -> None:
+        self._focused = False
+        self._update_actions()
+        self.update()
+        super().focusOutEvent(event)
+
+    def _update_actions(self) -> None:
+        visible = bool(self.property("selected")) or self._hovered or self._focused
+        if self.remove_button.isHidden() == visible:
+            self.remove_button.setVisible(visible)
 
     def set_selected(self, selected: bool) -> None:
         if bool(self.property("selected")) != bool(selected):
             set_style_property(self, "selected", bool(selected))
+            self._update_actions()
+            self.update()
 
     def sync(self, row: dict, index: int, total: int, editing: bool,
              lock_reason: str) -> None:
@@ -188,11 +415,11 @@ class _QueueRow(QFrame):
         switch_tip = (
             _tr(
                 "已启用「{title}」。本轮会执行；取消勾选只会停用它，仍保留在队列中。",
-                "“{title}” is on and will run. Clear the box to pause it while keeping it in the queue.",
+                "“{title}” is on and will run. Clear the check to pause it while keeping it in the queue.",
             ).format(title=title)
             if enabled else _tr(
                 "「{title}」已停用，本轮会跳过；勾选后才会执行。",
-                "“{title}” is off and will be skipped. Check the box to run it.",
+                "“{title}” is off and will be skipped. Check it to run.",
             ).format(title=title)
         )
         switch_name = (
@@ -202,32 +429,24 @@ class _QueueRow(QFrame):
         self.switch.setAccessibleName(switch_name)
         _sync_enabled(self.switch, editing)
 
-        can_up = editing and self._index > 0
-        can_down = editing and self._index < self._total - 1
-        self.up_button.setAccessibleName(_tr("上移 {title}", "Move {title} up").format(title=title))
-        self.down_button.setAccessibleName(_tr("下移 {title}", "Move {title} down").format(title=title))
         self.remove_button.setAccessibleName(_tr("移除 {title}", "Remove {title}").format(title=title))
         if not editing:
-            up_tip = down_tip = remove_tip = self._lock_reason
+            remove_tip = self._lock_reason
         else:
-            up_tip = (
-                _tr("把这行上移一位，越靠前越先执行。", "Move this row up one place; earlier rows run first.")
-                if self._index > 0 else _tr("已经在队首，无法继续上移。", "Already first; it cannot move up.")
-            )
-            down_tip = (
-                _tr("把这行下移一位，越靠后越晚执行。", "Move this row down one place; later rows run afterwards.")
-                if self._index < self._total - 1 else _tr("已经在队尾，无法继续下移。", "Already last; it cannot move down.")
-            )
             remove_tip = _tr(
-                "把这行从队列中移除，仍可在左下方重新添加。",
-                "Remove this row from the queue; it can be added again below.",
+                "把这行从队列中移除，仍可通过任务队列右上角的「＋」重新添加。",
+                "Remove this row; add it again with the + button above the queue.",
             )
-        self.up_button.setToolTip(up_tip)
-        self.down_button.setToolTip(down_tip)
         self.remove_button.setToolTip(remove_tip)
-        _sync_enabled(self.up_button, can_up)
-        _sync_enabled(self.down_button, can_down)
         _sync_enabled(self.remove_button, editing)
+        self.drag_handle.setEnabled(editing)
+        if not editing and not self.drag_handle._dragging:
+            self.drag_handle.unsetCursor()
+        self.drag_handle.setToolTip(
+            _tr("按住左侧圆点拖到目标位置，松开保存顺序。",
+                "Hold the grip and drag to the wanted position; release to save.")
+            if editing else self._lock_reason
+        )
 
     def update_result(self, state, reason) -> None:
         normalized = str(state or "").strip().lower()
@@ -272,6 +491,8 @@ class _QueueRow(QFrame):
                 event.position().toPoint()):
             self.setFocus(Qt.FocusReason.MouseFocusReason)
             self.picked.emit(self.key)
+            event.accept()
+            return
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event) -> None:
@@ -280,6 +501,32 @@ class _QueueRow(QFrame):
             event.accept()
             return
         super().keyPressEvent(event)
+
+    def paintEvent(self, event) -> None:
+        # Native styled background first; then a quiet hairline between rows and
+        # the transient drag hints.
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        accent = QColor(theme.accent())
+        quiet = not (self._hovered or bool(self.property("selected"))
+                     or self._dragging or self._drop_before or self._drop_after)
+        if quiet:
+            painter.setPen(QPen(QColor(theme.color("separator")), 1))
+            painter.drawLine(14, self.height() - 1, self.width() - 14, self.height() - 1)
+        if self._dragging:
+            outline = QColor(accent)
+            outline.setAlpha(170)
+            painter.setPen(QPen(outline, 1.4))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8)
+        if self._drop_before:
+            painter.setPen(QPen(accent, 2.2))
+            painter.drawLine(15, 1, int(self.width()) - 15, 1)
+        if self._drop_after:
+            painter.setPen(QPen(accent, 2.2))
+            painter.drawLine(15, int(self.height()) - 2, int(self.width()) - 15, int(self.height()) - 2)
+        painter.end()
 
 
 class DailyTasksPage(CustomTab):
@@ -304,12 +551,22 @@ class DailyTasksPage(CustomTab):
         self._save_error = ""
         self._add_signature = None
         self._add_choices: list[tuple[str, str]] = []
+        self._add_entries: list[dict] = []
+        self._add_panel_open = False
         self._editing_queue = False
         self._lock_reason = ""
         self._disposed = False
         self._syncing_select_all = False
         self._syncing_read_only = False
         self._syncing_close_game = False
+        self._drag_key: str | None = None
+        self._drag_target_index: int | None = None
+        self._drag_offset = 0.0
+        self._drag_global_y = 0.0
+        self._drag_proxy: QLabel | None = None
+        self._drag_scroll_timer = QTimer(self)
+        self._drag_scroll_timer.setInterval(30)
+        self._drag_scroll_timer.timeout.connect(self._drag_autoscroll_tick)
 
         self._build_ui()
         self._replace_source(None)
@@ -332,34 +589,100 @@ class DailyTasksPage(CustomTab):
 
     # -- construction ---------------------------------------------------------
     def _build_ui(self) -> None:
+        self.vBoxLayout.setContentsMargins(16, 14, 16, 18)
         self.content = QWidget(self.view)
         self.content.setObjectName("dailyTasksContent")
         self.content.setSizePolicy(QSizePolicy.Policy.Expanding,
                                    QSizePolicy.Policy.Expanding)
         self.vBoxLayout.addWidget(self.content, 1)
         root = QVBoxLayout(self.content)
-        root.setContentsMargins(0, 0, 0, 0)
-        root.setSpacing(0)
+        root.setContentsMargins(14, 10, 14, 12)
+        root.setSpacing(14)
 
+        # Header: title on the left, the standard kit buttons on the right.
+        self.header = QWidget(self.content)
+        self.header.setObjectName("dailyHeader")
+        header_layout = QHBoxLayout(self.header)
+        header_layout.setContentsMargins(4, 0, 4, 0)
+        header_layout.setSpacing(12)
+        page_title = Label(_tr("日常任务", "Daily Tasks"), "title", self.header)
+        page_title.setObjectName("dailyPageTitle")
+        header_layout.addWidget(page_title, 0, Qt.AlignmentFlag.AlignVCenter)
+        header_layout.addStretch(1)
+        self.action_bar = QWidget(self.header)
+        self.action_bar.setObjectName("dailyActionBar")
+        bar = QHBoxLayout(self.action_bar)
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(8)
+        self.reset_button = Button(
+            _tr("恢复默认", "Reset"), icon="reset", variant="subtle",
+            size="normal", parent=self.action_bar,
+        )
+        self.reset_button.setObjectName("dailyResetButton")
+        self.reset_button.clicked.connect(self._on_reset_plan)
+        self.stop_button = Button(
+            _tr("停止", "Stop"), icon="stop", variant="secondary",
+            parent=self.action_bar,
+        )
+        self.stop_button.setObjectName("dailyStopButton")
+        self.stop_button.clicked.connect(self._on_stop)
+        self.run_button = Button(
+            _tr("开始", "Start"), icon="play", variant="primary",
+            parent=self.action_bar,
+        )
+        self.run_button.setObjectName("dailyRunButton")
+        self.run_button.clicked.connect(self._on_run)
+        bar.addWidget(self.reset_button)
+        bar.addWidget(self.stop_button)
+        bar.addWidget(self.run_button)
+        header_layout.addWidget(self.action_bar, 0, Qt.AlignmentFlag.AlignVCenter)
+        root.addWidget(self.header)
+
+        # Body: the queue card on the left, details / Add Task on the right.
         body = QWidget(self.content)
         self.body = body
+        self.body.setObjectName("dailyBody")
         body_layout = QHBoxLayout(body)
         body_layout.setContentsMargins(0, 0, 0, 0)
         body_layout.setSpacing(16)
-        body.setMinimumHeight(430)
+        body.setMinimumHeight(540)
         root.addWidget(body, 1)
 
-        # Left: the freely ordered queue and its add/remove/reorder controls.
         self.list_card = Card(body)
+        self.list_card.setObjectName("dailyQueuePane")
         self.list_card.setSizePolicy(QSizePolicy.Policy.Expanding,
                                      QSizePolicy.Policy.Expanding)
+        self.list_card.setFixedWidth(356)
         left = QVBoxLayout(self.list_card)
-        left.setContentsMargins(8, 10, 8, 10)
+        left.setContentsMargins(10, 12, 10, 10)
         left.setSpacing(6)
+
+        queue_header = QHBoxLayout()
+        queue_header.setContentsMargins(8, 0, 2, 2)
+        queue_header.setSpacing(8)
+        queue_title = QLabel(_tr("任务队列", "Task queue"), self.list_card)
+        queue_title.setObjectName("dailyQueueTitle")
+        queue_header.addWidget(queue_title, 0, Qt.AlignmentFlag.AlignVCenter)
+        queue_header.addStretch(1)
+        self.count_label = QLabel("", self.list_card)
+        self.count_label.setObjectName("dailyQueueCount")
+        self.count_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        queue_header.addWidget(self.count_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        self.add_open_button = Button(
+            "", icon="plus", variant="subtle", size="small", parent=self.list_card,
+        )
+        self.add_open_button.setObjectName("dailyAddOpen")
+        self.add_open_button.setAccessibleName(_tr("添加任务", "Add task"))
+        self.add_open_button.setToolTip(_tr("添加任务", "Add task"))
+        self.add_open_button.clicked.connect(self._open_add_panel)
+        queue_header.addWidget(self.add_open_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        left.addLayout(queue_header)
+
+        # Kept for the overview intent; hidden in favour of the plain
+        # "Settings" link in the footer.
         self.overview_row = DailyOverviewRow(self.list_card)
         self.overview_row.picked.connect(self._on_overview_picked)
-        left.addWidget(self.overview_row)
-        left.addWidget(Separator(self.list_card, spacing=10))
+        self.overview_row.hide()
 
         self.queue_error_label = QLabel("", self.list_card)
         self.queue_error_label.setObjectName("dailyQueueError")
@@ -390,19 +713,18 @@ class DailyTasksPage(CustomTab):
             "QWidget#dailyRoutineListHost { background: transparent; }"
         )
         self.plan_host_layout = QVBoxLayout(self.plan_host)
-        self.plan_host_layout.setContentsMargins(0, 0, 0, 0)
-        self.plan_host_layout.setSpacing(2)
+        self.plan_host_layout.setContentsMargins(0, 0, 2, 4)
+        self.plan_host_layout.setSpacing(0)
         self.task_scroll.setWidget(self.plan_host)
         left.addWidget(self.task_scroll, 1)
 
+        # Legacy selector and add button remain alive (hidden) for existing
+        # integrations/tests; the Add Task panel replaces them visually.
         self.add_bar = QFrame(self.list_card)
         self.add_bar.setObjectName("dailyQueueAddBar")
         add_layout = QHBoxLayout(self.add_bar)
         add_layout.setContentsMargins(2, 4, 2, 0)
         add_layout.setSpacing(6)
-        self.count_label = Label("", "secondary", self.add_bar)
-        self.count_label.setObjectName("dailyQueueCount")
-        add_layout.addWidget(self.count_label)
         self.add_combo = QComboBox(self.add_bar)
         self.add_combo.setObjectName("dailyQueueAddCombo")
         self.add_combo.setSizePolicy(QSizePolicy.Policy.Expanding,
@@ -419,23 +741,60 @@ class DailyTasksPage(CustomTab):
         )
         self.add_button.clicked.connect(self._on_add_clicked)
         add_layout.addWidget(self.add_button, 0)
-        left.addWidget(self.add_bar)
-        body_layout.addWidget(self.list_card, 1)
+        self.add_bar.hide()
+        self.add_combo.setParent(self.add_bar)
+        self.add_button.setParent(self.add_bar)
+
+        self.queue_divider = QFrame(self.list_card)
+        self.queue_divider.setObjectName("dailyQueueDivider")
+        self.queue_divider.setFixedHeight(1)
+        left.addWidget(self.queue_divider)
+
+        footer = QHBoxLayout()
+        footer.setContentsMargins(8, 4, 2, 0)
+        footer.setSpacing(8)
+        self.select_all_checkbox = QCheckBox(_tr("全选启用", "Enable all"), self.list_card)
+        self.select_all_checkbox.setObjectName("dailySelectAll")
+        self.select_all_checkbox.setTristate(True)
+        self.select_all_checkbox.setEnabled(False)
+        self.select_all_checkbox.stateChanged.connect(self._on_select_all)
+        footer.addWidget(self.select_all_checkbox, 0, Qt.AlignmentFlag.AlignVCenter)
+        footer.addStretch(1)
+        self.overview_button = Button(
+            _tr("全局设置", "Settings"), icon="gear", variant="subtle",
+            size="small", parent=self.list_card,
+        )
+        self.overview_button.setObjectName("dailyOverviewButton")
+        self.overview_button.clicked.connect(self._on_overview_picked)
+        footer.addWidget(self.overview_button, 0, Qt.AlignmentFlag.AlignVCenter)
+        left.addLayout(footer)
+        body_layout.addWidget(self.list_card, 0)
 
         # Right: the selected row's explanation and the settings it needs.
-        self.detail_card = Card(body)
+        self.right_stack = QStackedWidget(body)
+        self.right_stack.setObjectName("dailyRightStack")
+        self.right_stack.setSizePolicy(QSizePolicy.Policy.Expanding,
+                                       QSizePolicy.Policy.Expanding)
+        self.detail_card = Card(self.right_stack)
+        self.detail_card.setObjectName("dailyDetailCard")
         self.detail_card.setSizePolicy(QSizePolicy.Policy.Expanding,
                                        QSizePolicy.Policy.Expanding)
         detail = QVBoxLayout(self.detail_card)
-        detail.setContentsMargins(28, 24, 28, 18)
+        detail.setContentsMargins(24, 20, 24, 20)
         detail.setSpacing(10)
-
         self.detail_title = Label(_tr("日常任务", "Daily Tasks"), "title", self.detail_card)
+        self.detail_title.setObjectName("dailyDetailTitle")
+        self.detail_title.setWordWrap(True)
         detail.addWidget(self.detail_title)
-        self.detail_description = Label("", "secondary", self.detail_card, word_wrap=True)
+        self.detail_description = QLabel("", self.detail_card)
+        self.detail_description.setObjectName("dailyDetailDescription")
+        self.detail_description.setWordWrap(True)
+        self.detail_description.setAlignment(
+            Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignTop)
         self.detail_description.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse)
         detail.addWidget(self.detail_description)
+        detail.addSpacing(4)
         self.training_panel = DailyTrainingOptions(
             _default_display_config(), self.detail_card,
         )
@@ -447,77 +806,114 @@ class DailyTasksPage(CustomTab):
         detail.addWidget(self.gift_panel)
         detail.addStretch(1)
 
+        # Run-wide switches sit in a quiet inset card at the foot of the pane.
+        self.options_card = Card(self.detail_card, look="inset")
+        self.options_card.setObjectName("dailyOptionsCard")
+        options_layout = QVBoxLayout(self.options_card)
+        options_layout.setContentsMargins(14, 10, 14, 10)
+        options_layout.setSpacing(8)
         self.read_only_checkbox = QCheckBox(
             _tr("只读预览（不领取、不执行历练）",
                 "Read-only preview (no claims or training)"),
-            self.detail_card,
+            self.options_card,
         )
         self.read_only_checkbox.setObjectName("dailyReadOnlyPreview")
         self.read_only_checkbox.stateChanged.connect(self._on_read_only_changed)
-        detail.addWidget(self.read_only_checkbox)
+        options_layout.addWidget(self.read_only_checkbox)
         self.close_game_checkbox = QCheckBox(
             _tr("日常全部完成后关闭游戏",
                 "Close the game after all daily steps finish"),
-            self.detail_card,
+            self.options_card,
         )
         self.close_game_checkbox.setObjectName("dailyCloseGameAfterRun")
         self.close_game_checkbox.stateChanged.connect(self._on_close_game_changed)
-        detail.addWidget(self.close_game_checkbox)
-        detail.addWidget(Separator(self.detail_card, spacing=8))
-        self.action_bar = QFrame(self.detail_card)
-        self.action_bar.setObjectName("dailyActionBar")
-        self.action_bar.setFixedHeight(48)
-        bar = QHBoxLayout(self.action_bar)
-        bar.setContentsMargins(0, 4, 0, 4)
-        bar.setSpacing(8)
-        self.select_all_checkbox = QCheckBox(_tr("全选", "Select all"), self.action_bar)
-        self.select_all_checkbox.setTristate(True)
-        self.select_all_checkbox.setEnabled(False)
-        self.select_all_checkbox.stateChanged.connect(self._on_select_all)
-        self.reset_button = Button(
-            _tr("恢复默认", "Reset"), icon="reset", variant="subtle",
-            size="small", parent=self.action_bar,
-        )
-        self.reset_button.clicked.connect(self._on_reset_plan)
-        self.stop_button = Button(
-            _tr("停止", "Stop"), icon="stop", variant="secondary",
-            parent=self.action_bar,
-        )
-        self.run_button = Button(
-            _tr("开始", "Start"), icon="play", variant="primary",
-            parent=self.action_bar,
-        )
-        self.stop_button.clicked.connect(self._on_stop)
-        self.run_button.clicked.connect(self._on_run)
-        bar.addWidget(self.select_all_checkbox)
-        bar.addWidget(self.reset_button)
-        bar.addStretch(1)
-        bar.addWidget(self.stop_button)
-        bar.addWidget(self.run_button)
-        detail.addWidget(self.action_bar)
-        body_layout.addWidget(self.detail_card, 2)
+        options_layout.addWidget(self.close_game_checkbox)
+        detail.addWidget(self.options_card)
+
+        self.add_panel = AddTaskPanel(_tr, self.right_stack)
+        self.add_panel.add_requested.connect(self._on_add_row_requested)
+        self.add_panel.closed.connect(self._close_add_panel)
+        self.right_stack.addWidget(self.detail_card)
+        self.right_stack.addWidget(self.add_panel)
+        self.right_stack.setCurrentWidget(self.detail_card)
+        body_layout.addWidget(self.right_stack, 1)
 
     # -- theme ---------------------------------------------------------------
     def _apply_theme(self, *_args) -> None:
+        t = theme.tokens()
         accent = theme.accent()
+        r, g, b = accent.red(), accent.green(), accent.blue()
+        accent_soft = f"rgba({r}, {g}, {b}, 0.10)"
+        accent_line = f"rgba({r}, {g}, {b}, 0.45)"
         self.setStyleSheet(
-            "QFrame#dailyRoutineRow { background: transparent;"
-            " border: 1px solid transparent; border-radius: 10px; }"
-            "QFrame#dailyRoutineRow:hover {"
-            f" background: {theme.tokens()['control_hover']}; }}"
-            "QFrame#dailyRoutineRow[selected=\"true\"] {"
-            f" background: {rgba(accent, 0.12)}; border-color: {rgba(accent, 0.24)}; }}"
-            "QFrame#dailyRoutineRow:focus {"
-            f" border-color: {accent.name()}; }}"
-            "QLabel#dailyQueueError {"
-            f" color: {theme.color('danger').name()}; background: transparent;"
-            " border: none; padding: 2px 6px; }"
+            f"""
+            QWidget#dailyTasksContent, QWidget#dailyHeader, QWidget#dailyBody,
+            QWidget#dailyActionBar, QWidget#dailyRightStack {{
+                background: transparent; border: none;
+            }}
+            QFrame#dailyQueuePane, QFrame#dailyDetailCard, QFrame#dailyAddPanel {{
+                background: {t['surface']};
+                border: 1px solid {t['border']};
+                border-radius: 12px;
+            }}
+            QLabel#dailyQueueTitle {{
+                color: {t['text']}; font-size: 13px; font-weight: 600;
+            }}
+            QLabel#dailyQueueCount {{
+                color: {t['text_tertiary']}; font-size: 12px;
+            }}
+            QLabel#dailyDetailTitle {{ color: {t['text']}; }}
+            QLabel#dailyDetailDescription {{
+                color: {t['text_secondary']}; font-size: 13px;
+            }}
+            QLabel#dailyQueueError {{ color: {t['danger']}; }}
+            QLabel#dailyStepResult {{ color: {t['text_secondary']}; }}
+            QFrame#dailyQueueDivider {{
+                background: {t['separator']}; border: none;
+            }}
+            QFrame#dailyRoutineRow {{
+                background: transparent; border: 1px solid transparent;
+                border-radius: 8px;
+            }}
+            QFrame#dailyRoutineRow[hovered="true"] {{ background: {t['control_hover']}; }}
+            QFrame#dailyRoutineRow[selected="true"] {{
+                background: {accent_soft}; border: 1px solid {accent_line};
+            }}
+            QLabel#dailyRoutineTitle {{
+                color: {t['text']}; background: transparent;
+                font-size: 14px; font-weight: 600;
+            }}
+            QLabel#dailyRoutineSubtitle {{
+                color: {t['text_secondary']}; background: transparent;
+                font-size: 12px;
+            }}
+            QFrame#dailyAddTaskRow {{
+                background: transparent; border: none; border-radius: 8px;
+            }}
+            QFrame#dailyAddTaskRow[hovered="true"] {{ background: {t['control_hover']}; }}
+            QLabel#dailyAddTitle {{ color: {t['text']}; }}
+            QLabel#dailyAddTaskTitle {{ color: {t['text']}; }}
+            QLabel#dailyAddTaskDesc {{ color: {t['text_secondary']}; }}
+            QLabel#dailyAddHint {{ color: {t['text_tertiary']}; }}
+            QLabel#dailyAddGroup {{
+                color: {t['text_tertiary']}; font-size: 12px; font-weight: 600;
+                padding: 10px 4px 2px 4px;
+            }}
+            QLabel#dailyAddEmpty {{ color: {t['text_secondary']}; padding: 24px 8px; }}
+            QLabel#dailyAddNotice {{ color: {t['warning']}; }}
+            QScrollArea#dailyAddScroll, QWidget#dailyAddItemsHost {{
+                background: transparent; border: none;
+            }}
+            """
         )
-        self.overview_row.calendar.setPixmap(
-            kit_icon("calendar", "text_secondary", 1.75).pixmap(20, 20)
-        )
+        self.add_panel.scroll.viewport().setStyleSheet("background: transparent;")
+        self.add_panel.items_host.setStyleSheet("background: transparent;")
         for row_widget in self._row_widgets.values():
             row_widget.refresh_result_style()
+            row_widget.update()
+        for widget in (self.content, self.list_card, self.detail_card,
+                       self.options_card, self.add_panel):
+            widget.update()
 
     # -- task resolution ------------------------------------------------------
     def _executor(self):
@@ -585,10 +981,7 @@ class DailyTasksPage(CustomTab):
         if option is None:
             return row["target"], ""
         title = _tr(option.title_zh, option.title_en)
-        description = _tr(
-            "独立手动任务：加入队列后按顺序单独运行；完成后由日常队列统一收尾，返回大世界或主菜单。",
-            "Standalone manual task: runs on its own in queue order; afterwards the daily queue performs the shared exit back to the world or main menu.",
-        )
+        description = _task_description(option.task_id)
         return title, description
 
     def _default_rows(self) -> list[dict]:
@@ -615,6 +1008,8 @@ class DailyTasksPage(CustomTab):
         self._update_error_label()
 
     def _rebuild_rows(self) -> None:
+        if self._drag_key is not None:
+            self.cancel_drag()
         while self.plan_host_layout.count():
             item = self.plan_host_layout.takeAt(0)
             widget = item.widget()
@@ -629,13 +1024,162 @@ class DailyTasksPage(CustomTab):
             widget = _QueueRow(row, title, description, index, total, self.plan_host)
             widget.picked.connect(self._on_row_picked)
             widget.enabled_changed.connect(self._on_row_enabled)
-            widget.shift_requested.connect(self._on_row_shift)
             widget.remove_requested.connect(self._on_row_remove)
             self.plan_host_layout.addWidget(widget)
             self._row_widgets[row["key"]] = widget
         self.plan_host_layout.addStretch(1)
         if self._selected_key not in self._row_widgets:
             self._selected_key = None
+
+    # -- drag reordering ------------------------------------------------------
+    def start_drag(self, key: str, global_pos: QPoint) -> bool:
+        """Begin one grip-initiated drag; a plain row click never reorders."""
+        if (self._disposed or self._drag_key is not None
+                or not self._can_edit() or key not in self._row_widgets):
+            return False
+        if len(self._row_widgets) < 2:
+            return False
+        row = self._row_widgets[key]
+        self._drag_key = key
+        row_top = row.mapToGlobal(QPoint(0, 0)).y()
+        self._drag_offset = max(0, min(row.height(), global_pos.y() - row_top))
+        self._drag_global_y = float(global_pos.y())
+        row._dragging = True
+        row.setFocus(Qt.FocusReason.MouseFocusReason)
+        row.update()
+        self._create_drag_proxy(row)
+        self._update_drag_target()
+        return True
+
+    def _create_drag_proxy(self, row: _QueueRow) -> None:
+        t = theme.tokens()
+        proxy = QLabel(self.plan_host)
+        proxy.setObjectName("dailyDragProxy")
+        proxy.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        proxy.setFixedHeight(row.height())
+        proxy.setGeometry(row.x(), row.y(), row.width(), row.height())
+        proxy.setAlignment(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft)
+        proxy.setStyleSheet(
+            "QLabel#dailyDragProxy {"
+            f" background: {t['surface']}; color: {t['text']};"
+            f" border: 2px solid {theme.accent().name()}; border-radius: 8px;"
+            " padding-left: 42px; font-size: 14px; font-weight: 600; }"
+        )
+        proxy.setText(row._title)
+        proxy.show()
+        proxy.raise_()
+        self._drag_proxy = proxy
+
+    def _position_drag_proxy(self) -> None:
+        if self._drag_proxy is None:
+            return
+        y = self.plan_host.mapFromGlobal(
+            QPoint(0, int(round(self._drag_global_y)))
+        ).y() - int(round(self._drag_offset))
+        self._drag_proxy.move(max(0, self._drag_proxy.x()), y)
+        self._drag_proxy.raise_()
+
+    def _update_drag_target(self) -> None:
+        if self._drag_key is None:
+            return
+        rows = list(self._row_widgets.values())
+        current = next((i for i, row in enumerate(rows) if row.key == self._drag_key), None)
+        if current is None:
+            return
+        others = [row for row in rows if row.key != self._drag_key]
+        insertion = 0
+        for row in others:
+            center_y = row.mapToGlobal(QPoint(row.width() // 2, row.height() // 2)).y()
+            if self._drag_global_y > center_y:
+                insertion += 1
+        self._drag_target_index = insertion
+        for row in rows:
+            row._drop_before = False
+            row._drop_after = False
+        if insertion != current and others:
+            if insertion < len(others):
+                others[insertion]._drop_before = True
+            else:
+                others[-1]._drop_after = True
+        for row in rows:
+            row.update()
+
+    def _drag_autoscroll_tick(self) -> None:
+        if self._drag_key is None:
+            self._drag_scroll_timer.stop()
+            return
+        viewport = self.task_scroll.viewport()
+        top = viewport.mapToGlobal(QPoint(0, 0)).y()
+        bottom = top + viewport.height()
+        edge = 38.0
+        y = self._drag_global_y
+        delta = 0
+        if y < top + edge:
+            delta = -max(4, int((top + edge - y) * 0.45))
+        elif y > bottom - edge:
+            delta = max(4, int((y - (bottom - edge)) * 0.45))
+        if not delta:
+            self._drag_scroll_timer.stop()
+            return
+        bar = self.task_scroll.verticalScrollBar()
+        before = bar.value()
+        bar.setValue(before + delta)
+        if bar.value() == before:
+            self._drag_scroll_timer.stop()
+            return
+        self._position_drag_proxy()
+        self._update_drag_target()
+
+    def move_drag(self, global_pos: QPoint) -> None:
+        if self._drag_key is None:
+            return
+        self._drag_global_y = float(global_pos.y())
+        self._position_drag_proxy()
+        self._update_drag_target()
+        viewport = self.task_scroll.viewport()
+        top = viewport.mapToGlobal(QPoint(0, 0)).y()
+        bottom = top + viewport.height()
+        if top + 38.0 < self._drag_global_y < bottom - 38.0:
+            self._drag_scroll_timer.stop()
+        elif not self._drag_scroll_timer.isActive():
+            self._drag_scroll_timer.start()
+        self._drag_autoscroll_tick()
+
+    def finish_drag(self, commit: bool = True) -> bool:
+        key = self._drag_key
+        target = self._drag_target_index
+        if key is None:
+            return False
+        current = next((i for i, row in enumerate(self._rows) if row["key"] == key), None)
+        self._end_drag_visuals()
+        if not commit or target is None or current is None or target == current:
+            return False
+        offset = target - current
+        return self._apply_queue_change(
+            lambda rows: daily_queue.shift_row(rows, key, offset)
+        )
+
+    def cancel_drag(self) -> None:
+        self._end_drag_visuals()
+
+    def _end_drag_visuals(self) -> None:
+        key = self._drag_key
+        self._drag_key = None
+        self._drag_scroll_timer.stop()
+        if key is not None:
+            row = self._row_widgets.get(key)
+            if row is not None:
+                row.drag_handle.end_drag()
+        for row in self._row_widgets.values():
+            row._dragging = False
+            row._drop_before = False
+            row._drop_after = False
+            row.update()
+        if self._drag_proxy is not None:
+            self._drag_proxy.hide()
+            self._drag_proxy.deleteLater()
+            self._drag_proxy = None
+        self._drag_target_index = None
 
     def _update_error_label(self) -> None:
         if self._queue_error:
@@ -762,11 +1306,13 @@ class DailyTasksPage(CustomTab):
 
     def _on_overview_picked(self, *_args) -> None:
         self._selected_key = None
+        self._add_panel_open = False
         self._refresh()
 
     def _on_row_picked(self, key: str) -> None:
         if key in self._row_widgets:
             self._selected_key = key
+            self._add_panel_open = False
             self._refresh()
 
     def _refresh(self) -> None:
@@ -802,7 +1348,9 @@ class DailyTasksPage(CustomTab):
             widget.sync(row, index, total, editing, lock_reason)
             state, reason = self._row_progress(info, row)
             widget.update_result(state, reason)
-            widget.set_selected(row["key"] == self._selected_key)
+            widget.set_selected(
+                row["key"] == self._selected_key and not self._add_panel_open
+            )
 
         self.training_panel.set_editing_enabled(editing, lock_reason)
         _sync_enabled(self.gift_panel, editing)
@@ -964,12 +1512,30 @@ class DailyTasksPage(CustomTab):
     def _sync_add_choices(self, editing: bool, lock_reason: str) -> None:
         present = {row["key"] for row in self._rows}
         choices: list[tuple[str, str, str]] = []
+        entries: list[dict] = []
         for step in DAILY_STEPS:
             if daily_queue.BUILTIN_PREFIX + step.id not in present:
-                choices.append(("builtin", step.id, _tr(step.title_zh, step.title_en)))
+                title = _tr(step.title_zh, step.title_en)
+                description = _tr(step.help_zh, step.help_en)
+                choices.append(("builtin", step.id, title))
+                entries.append({
+                    "kind": "builtin", "target": step.id, "title": title,
+                    "description": description,
+                    "group": self._add_group_name("builtin", step.id),
+                    "_order": self._add_group_order("builtin", step.id),
+                })
         for option in daily_queue.TASK_OPTIONS:
             if option.key not in present:
-                choices.append(("task", option.task_id, _tr(option.title_zh, option.title_en)))
+                title = _tr(option.title_zh, option.title_en)
+                description = _task_description(option.task_id)
+                choices.append(("task", option.task_id, title))
+                entries.append({
+                    "kind": "task", "target": option.task_id, "title": title,
+                    "description": description,
+                    "group": self._add_group_name("task", option.task_id),
+                    "_order": self._add_group_order("task", option.task_id),
+                })
+        entries.sort(key=lambda entry: entry["_order"])
         signature = tuple(choices)
         if signature != self._add_signature:
             previous = self._add_combo_data()
@@ -997,6 +1563,11 @@ class DailyTasksPage(CustomTab):
                 del blocker
             self._add_signature = signature
             self._add_choices = [(kind, target) for kind, target, _ in choices]
+            self._add_entries = entries
+        panel_state = (signature, bool(editing), str(lock_reason))
+        if getattr(self, "_add_panel_state", None) != panel_state:
+            self._add_panel_state = panel_state
+            self.add_panel.set_choices(self._add_entries, editing, lock_reason)
         _sync_enabled(self.add_combo, editing and bool(choices))
         if not editing:
             combo_tip = lock_reason
@@ -1012,6 +1583,33 @@ class DailyTasksPage(CustomTab):
             )
         _sync_tooltip(self.add_combo, combo_tip)
         self._sync_add_button()
+        _sync_enabled(self.add_open_button, editing and bool(choices))
+        if not editing:
+            open_tip = lock_reason
+        elif not choices:
+            open_tip = _tr(
+                "所有可用步骤和任务都已在队列中。",
+                "Every available step and task is already in the queue.",
+            )
+        else:
+            open_tip = _tr("添加任务或步骤", "Add a task or step")
+        _sync_tooltip(self.add_open_button, open_tip)
+
+    @staticmethod
+    def _add_group_name(kind: str, target: str) -> str:
+        if kind == "task":
+            return _tr("独立手动任务", "Standalone tasks")
+        if target == "training":
+            return _tr("历练与战斗", "Training & combat")
+        return _tr("日常领取", "Daily claims")
+
+    @staticmethod
+    def _add_group_order(kind: str, target: str) -> int:
+        if kind == "task":
+            return 3
+        if target == "training":
+            return 1
+        return 0
 
     def _add_combo_data(self):
         try:
@@ -1032,7 +1630,7 @@ class DailyTasksPage(CustomTab):
         elif not has_choice:
             tip = _tr("先从左侧选单选择一个步骤或任务，再点添加。", "Choose a step or task from the list first, then press Add.")
         else:
-            tip = _tr("把选中的步骤或任务追加到队尾并开启；顺序可用上移、下移调整。", "Append the chosen step or task to the end, switched on; use Up and Down to reorder.")
+            tip = _tr("把选中的步骤或任务追加到队尾并开启；顺序可用拖动或上移、下移调整。", "Append the chosen step or task to the end, switched on; drag or use Up and Down to reorder.")
         _sync_tooltip(self.add_button, tip)
 
     def _refresh_detail(self, task) -> None:
@@ -1047,14 +1645,19 @@ class DailyTasksPage(CustomTab):
         )
         _sync_visible(self.training_panel, is_training)
         _sync_visible(self.gift_panel, is_gifts)
-        overview_selected = selected is None
+        overview_selected = selected is None and not self._add_panel_open
         if bool(self.overview_row.property("selected")) != overview_selected:
             self.overview_row.set_selected(overview_selected)
+        if bool(self.overview_button.property("selected")) != overview_selected:
+            set_style_property(self.overview_button, "selected", overview_selected)
+        self.right_stack.setCurrentWidget(
+            self.add_panel if self._add_panel_open else self.detail_card
+        )
         if selected is None:
             _sync_text(self.detail_title, _tr("日常任务", "Daily Tasks"))
             _sync_text(self.detail_description, _tr(
-                "按自己的顺序勾选每天的步骤和任务。用每行的上移、下移调整先后，移除后可随时重新添加；点击一行查看说明，更改会自动保存。",
-                "Choose and arrange your daily steps and tasks. Use Up and Down to reorder, remove a row and add it again at any time; click a row for details. Changes save automatically.",
+                "按自己的顺序安排每天的步骤和任务。拖动左侧圆点调整先后，点右上角「＋」添加步骤或任务，点下方「全局设置」查看说明；点击一行查看详情，更改会自动保存。",
+                "Arrange your daily steps and tasks in your own order. Drag the dots on the left to reorder; click + above the queue to add steps or tasks, or Settings below for help. Click a row for details; changes save automatically.",
             ))
             return
         title, description = self._row_text(selected)
@@ -1065,24 +1668,57 @@ class DailyTasksPage(CustomTab):
     def _on_row_enabled(self, key: str, checked: bool) -> None:
         self._apply_queue_change(lambda rows: daily_queue.set_enabled(rows, key, bool(checked)))
 
-    def _on_row_shift(self, key: str, offset: int) -> None:
-        self._apply_queue_change(lambda rows: daily_queue.shift_row(rows, key, offset))
-
     def _on_row_remove(self, key: str) -> None:
         self._apply_queue_change(lambda rows: daily_queue.remove_row(rows, key))
+
+    def _open_add_panel(self, *_args) -> None:
+        if self._disposed or not self._can_edit():
+            self._refresh()
+            return
+        self._add_panel_open = True
+        self.add_panel.reset_search()
+        self._sync_row_selection()
+        self._refresh_detail(self._task)
+        self.add_panel.focus_search()
+
+    def _close_add_panel(self, *_args) -> None:
+        if self._disposed:
+            return
+        self._add_panel_open = False
+        self._sync_row_selection()
+        self._refresh_detail(self._task)
+
+    def _sync_row_selection(self) -> None:
+        for key, widget in self._row_widgets.items():
+            widget.set_selected(
+                key == self._selected_key and not self._add_panel_open
+            )
+
+    def _on_add_row_requested(self, kind: str, target: str) -> None:
+        self._add_by_identity(kind, target)
+
+    def _add_by_identity(self, kind: str, target: str) -> bool:
+        if kind == "builtin":
+            operation = lambda rows: daily_queue.add_builtin(rows, target)
+            key = daily_queue.BUILTIN_PREFIX + str(target)
+        elif kind == "task":
+            operation = lambda rows: daily_queue.add_task(rows, target)
+            key = daily_queue.TASK_PREFIX + str(target)
+        else:
+            return False
+        if not self._apply_queue_change(operation):
+            return False
+        if key in self._row_widgets:
+            self._selected_key = key
+            self._refresh()
+        return True
 
     def _on_add_clicked(self) -> None:
         data = self._add_combo_data()
         if not data or not isinstance(data, (tuple, list)) or len(data) != 2:
             return
         kind, target = data
-        if kind == "builtin":
-            operation = lambda rows: daily_queue.add_builtin(rows, target)
-        elif kind == "task":
-            operation = lambda rows: daily_queue.add_task(rows, target)
-        else:
-            return
-        self._apply_queue_change(operation)
+        self._add_by_identity(kind, target)
 
     def _on_select_all(self, state) -> None:
         if self._syncing_select_all or not self._rows:
@@ -1176,6 +1812,7 @@ class DailyTasksPage(CustomTab):
             self._timer.start()
 
     def hideEvent(self, event) -> None:
+        self.cancel_drag()
         self._timer.stop()
         super().hideEvent(event)
 
@@ -1183,6 +1820,7 @@ class DailyTasksPage(CustomTab):
         """Release the timer and EventBus callbacks (safe to call twice)."""
         if self._disposed:
             return
+        self.cancel_drag()
         self._disposed = True
         self._timer.stop()
         for signal in self._signals:

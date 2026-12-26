@@ -20,6 +20,7 @@ from ok.device.interaction_methods import (
 )
 
 from src.activity_nav import MultipleMatchesError, NavigationError, load_templates, make_hit
+from src.click_timing import CLICK_AFTER_SLEEP, CLICK_HOLD_SECONDS, CLICK_HOVER_SECONDS
 from src.daily import ModuleResult
 from src.daily_navigation import NavigationResult, PageObservation
 from src.daily_rewards import RewardsError
@@ -2546,28 +2547,33 @@ class TestTrainingForegroundClick(unittest.TestCase):
         # Raw frame coordinates go to task.move/task.click; the interaction
         # (through capture.get_abs_cords) turns them into screen coordinates.
         self.assertEqual(task.moves, [(352, 716)])
-        self.assertEqual(task.clicks, [(352, 716, 0.10, 0.35)])
+        self.assertEqual(task.clicks, [
+            (352, 716, CLICK_HOLD_SECONDS, CLICK_AFTER_SLEEP)])
         self.assertEqual(interaction.events, [
-            ("move", 1352, 916), ("click", 1352, 916, "left", 0.10),
+            ("move", 1352, 916),
+            ("click", 1352, 916, "left", CLICK_HOLD_SECONDS),
         ])
         capture.get_abs_cords.assert_called_with(352, 716)
-        sleep.assert_called_once_with(0.08)
+        sleep.assert_called_once_with(CLICK_HOVER_SECONDS)
         self.assertEqual(window.bring_calls, 0)
 
     def test_pydirect_backend_is_supported(self):
         task, interaction, window, capture, gui, held = self.make_click(backend="pydirect")
         self.click(task, gui, held)
 
-        self.assertEqual(task.clicks, [(352, 716, 0.10, 0.35)])
+        self.assertEqual(task.clicks, [
+            (352, 716, CLICK_HOLD_SECONDS, CLICK_AFTER_SLEEP)])
         self.assertEqual(interaction.events, [
-            ("move", 1352, 916), ("click", 1352, 916, "left", 0.10),
+            ("move", 1352, 916),
+            ("click", 1352, 916, "left", CLICK_HOLD_SECONDS),
         ])
 
     def test_title_bar_capture_maps_to_raw_frame_coordinates(self):
         task, interaction, window, capture, gui, held = self.make_click()
         self.click(task, gui, held, raw_shape=(1134, 1924))
 
-        self.assertEqual(task.clicks, [(353, 768, 0.10, 0.35)])
+        self.assertEqual(task.clicks, [
+            (353, 768, CLICK_HOLD_SECONDS, CLICK_AFTER_SLEEP)])
         self.assertEqual(interaction.events[0], ("move", 1353, 968))
 
     def test_covered_target_is_not_clicked(self):
@@ -2614,7 +2620,8 @@ class TestTrainingForegroundClick(unittest.TestCase):
 
         self.assertEqual(window.bring_calls, 1)
         self.assertEqual(interaction.events, [
-            ("move", 1352, 916), ("click", 1352, 916, "left", 0.10),
+            ("move", 1352, 916),
+            ("click", 1352, 916, "left", CLICK_HOLD_SECONDS),
         ])
 
     def test_failed_bring_to_front_is_not_clicked(self):
@@ -2677,9 +2684,11 @@ class TestTrainingForegroundClick(unittest.TestCase):
         self.click(task, gui, held)
 
         self.assertEqual(task.moves, [(352, 716)])
-        self.assertEqual(task.clicks, [(352, 716, 0.10, 0.35)])
+        self.assertEqual(task.clicks, [
+            (352, 716, CLICK_HOLD_SECONDS, CLICK_AFTER_SLEEP)])
         self.assertEqual(interaction.events, [
-            ("move", 352, 716), ("click", 352, 716, "left", 0.10),
+            ("move", 352, 716),
+            ("click", 352, 716, "left", CLICK_HOLD_SECONDS),
         ])
         self.assertEqual(window.bring_calls, 0)
         gui.WindowFromPoint.assert_not_called()
@@ -2713,7 +2722,8 @@ class TestTrainingForegroundClick(unittest.TestCase):
         with self.assertRaisesRegex(ForegroundClickError, "光标同步点击被放弃"):
             self.click(task, gui, held)
         self.assertEqual(interaction.events, [
-            ("move", 352, 716), ("click", 352, 716, "left", 0.10),
+            ("move", 352, 716),
+            ("click", 352, 716, "left", CLICK_HOLD_SECONDS),
         ])
 
     def test_source_has_no_raw_win32_mouse_injection(self):

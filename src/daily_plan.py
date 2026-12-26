@@ -25,7 +25,6 @@ DAILY_GROUPS = (
     DailyGroup("extras", "daily_extras", "Daily extras"),
     DailyGroup("gifts", "partner_gifts", "Partner gifts"),
     DailyGroup("training", "auto_training", "Auto Training"),
-    DailyGroup("coffee_idle", "coffee_idle", "Peak Service with idle itinerary"),
 )
 GROUP_BY_ID = {group.id: group for group in DAILY_GROUPS}
 
@@ -101,18 +100,13 @@ DAILY_STEPS = (
         "Partner gifts",
         "Check rapport and daily limits in role-list order, choose heart-liked gifts, and buy missing pieces only within the Antique Coin budget. Skipped when gifts are off or in read-only mode.",
     ),
-    DailyStep(
-        "coffee_idle", "Clean Up Coffee with Idle Itinerary", "coffee_idle", False,
-        "用空闲行程清理咖啡营业",
-        "实验性、仅前台：从已校准的咖啡工坊入口尝试读取空闲行程，高于保留值才启动峰值营业；每轮只授权一次领奖，以回执和再次读数决定是否继续。只读时跳过。",
-        "Clean up Coffee with idle itinerary",
-        "Experimental foreground-only Peak Service funded by idle itinerary. Tries to read the balance from the calibrated Coffee Workshop entry, claims at most once per round under the shared coffee ledger, and continues only after a confirmed receipt and a lower balance. Skipped in read-only mode.",
-    ),
 )
 STEP_BY_ID = {step.id: step for step in DAILY_STEPS}
 # Keep the opt-in training step ahead of the daily claims, as it was when it
 # ran as an embedded option.  It can still be moved anywhere on the page.
-DEFAULT_PLAN_ORDER = ("training", "estate", "gifts", "roam", "pass", "plan", "activity", "mail", "coffee_idle")
+DEFAULT_PLAN_ORDER = ("training", "estate", "gifts", "roam", "pass", "plan", "activity", "mail")
+# Retired v7 step. These snapshots still include it so older saved orders can
+# be recognized, upgraded, and stripped without reordering any kept step.
 _V6_PLAN_ORDER = ("training", "estate", "roam", "pass", "plan", "activity", "mail", "gifts", "coffee_idle")
 _V5_PLAN_ORDER = ("training", "estate", "roam", "pass", "plan", "signin", "mail", "forecast", "gifts", "coffee_idle")
 _V4_PLAN_ORDER = ("training", "estate", "roam", "pass", "plan", "signin", "mail", "forecast", "gifts")
@@ -132,7 +126,8 @@ def step_text(step_id: str) -> tuple[str, str, str, str]:
 
 ORDER_KEY = "Daily Plan Order"
 VERSION_KEY = "Daily Plan Version"
-PLAN_VERSION = 7
+PLAN_VERSION = 8
+RETIRED_STEP_IDS = ("coffee_idle",)
 _LEGACY_PLAN_ORDER = ("estate", "roam", "pass", "plan", "signin", "mail")
 # Compatibility key from the original single-master implementation. It is read
 # once during migration and is deliberately ignored after that: the
@@ -190,21 +185,31 @@ def upgrade_order(value):
 
     The two former opt-in steps (signin and forecast) are represented by one
     ``activity`` step at the position of whichever came first in the saved
-    order.  Every other step keeps its relative position.
+    order.  The retired ``coffee_idle`` step is dropped from v7 orders while
+    every kept step retains its relative position.
     """
     if isinstance(value, (list, tuple)) and all(isinstance(x, str) for x in value):
-        if len(value) == len(_V5_PLAN_ORDER) and set(value) == set(_V5_PLAN_ORDER):
-            return _collapse_activity(value)
-        if len(value) == len(_V4_PLAN_ORDER) and set(value) == set(_V4_PLAN_ORDER):
-            return _collapse_activity([*value, "coffee_idle"])
-        if len(value) == len(_V3_PLAN_ORDER) and set(value) == set(_V3_PLAN_ORDER):
-            return _collapse_activity([*value, "forecast", "coffee_idle"])
-        if len(value) == len(_V2_PLAN_ORDER) and set(value) == set(_V2_PLAN_ORDER):
-            return _collapse_activity([*value, "gifts", "forecast", "coffee_idle"])
+        original = list(value)
+        retired = any(item in RETIRED_STEP_IDS for item in original)
+        kept = [item for item in original if item not in RETIRED_STEP_IDS]
+        if len(original) == len(_V6_PLAN_ORDER) and set(original) == set(_V6_PLAN_ORDER):
+            return _collapse_activity(kept)
+        if len(original) == len(_V5_PLAN_ORDER) and set(original) == set(_V5_PLAN_ORDER):
+            return _collapse_activity(kept)
+        if len(original) == len(_V4_PLAN_ORDER) and set(original) == set(_V4_PLAN_ORDER):
+            return _collapse_activity(kept)
+        if len(original) == len(_V3_PLAN_ORDER) and set(original) == set(_V3_PLAN_ORDER):
+            return _collapse_activity([*kept, "forecast"])
+        if len(original) == len(_V2_PLAN_ORDER) and set(original) == set(_V2_PLAN_ORDER):
+            return _collapse_activity([*kept, "gifts", "forecast"])
         legacy = _LEGACY_PLAN_ORDER
-        if len(value) == len(legacy) and set(value) == set(legacy):
+        if len(original) == len(legacy) and set(original) == set(legacy):
             return _collapse_activity(
-                ["training", *value, "gifts", "forecast", "coffee_idle"])
+                ["training", *kept, "gifts", "forecast"])
+        if retired:
+            # v7 allowed any custom permutation. Removing the retired row
+            # leaves a complete new order, which validate_order checks next.
+            return kept
     return value
 
 
@@ -230,6 +235,14 @@ def migrate_plan(config) -> bool:
     except (TypeError, ValueError):
         version = 0
     if version >= PLAN_VERSION:
+        saved_order = config.get(ORDER_KEY)
+        if isinstance(saved_order, (list, tuple)) and any(
+            item in RETIRED_STEP_IDS for item in saved_order
+        ):
+            upgraded = upgrade_order(saved_order)
+            if upgraded != saved_order:
+                config[ORDER_KEY] = upgraded
+                return True
         return False
     if version < 2 and not bool(config.get(LEGACY_MASTER_KEY, True)):
         # The legacy master also governed sign-in.  It becomes the activity

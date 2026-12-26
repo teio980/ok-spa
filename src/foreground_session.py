@@ -11,6 +11,7 @@ from __future__ import annotations
 import re
 import time
 
+from src.click_timing import click_sequence
 from src.frame_geometry import REF_HEIGHT, REF_WIDTH, geometry_of, map_reference_point
 from src.input_timing import KEY_HOLD_SECONDS
 from src.runtime_clock import active_monotonic, wait_while_paused
@@ -33,8 +34,6 @@ class ForegroundSession:
     EXIT_ERROR = RuntimeError
     STOPPED_MESSAGE = "任务已停止"
     NOT_FOREGROUND_MESSAGE = "游戏不在前台"
-    CLICK_DOWN_TIME = 0.05
-    CLICK_AFTER_SLEEP = 0.08
     # Same reason as TaskRewardsSession.KEY_HOLD_SECONDS: ok's 20 ms default
     # is shorter than a frame of the game's render loop.
     KEY_DOWN_TIME = KEY_HOLD_SECONDS
@@ -90,11 +89,12 @@ class ForegroundSession:
         self._ensure_running()
         relative_x, relative_y = map_reference_point(
             x, y, (REF_WIDTH, REF_HEIGHT), self._frame_geometry)
-        self.task.click_relative(
-            relative_x,
-            relative_y,
-            down_time=self.CLICK_DOWN_TIME,
-            after_sleep=self.CLICK_AFTER_SLEEP,
+        click_sequence(
+            lambda: self.task.move_relative(relative_x, relative_y),
+            self.sleep,
+            self._ensure_running,
+            lambda **timing: self.task.click_relative(
+                relative_x, relative_y, **timing),
         )
         self._ensure_running()
         if delay is not None:

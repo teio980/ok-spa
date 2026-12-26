@@ -1434,6 +1434,88 @@ class HandAndActionGuardTests(RunnerTestBase):
         self.assertIn("出牌点击后画面未变化，重试点击（第2次）", self.s.texts())
         self.assertNotIn("未生效", self.s.texts())
 
+    def test_changed_but_unconfirmed_hand_keeps_observing_without_stopping_or_reclicking(self):
+        """Real 2026-12-25 logs: scoring animations changed OCR at once but hid
+        the new counter past the 10 s play / 3 s discard observation switch.
+        The accepted click must be awaited, never stopped or replayed."""
+        for action, badge_index, new_badge, button, settled_at in (
+            ("play", 1, "出牌2", PLAY_BTN, runner._PLAY_SETTLE + 1.5),
+            ("discard", 2, "弃牌2", DISC_BTN, runner._DISCARD_SETTLE + 1.5),
+        ):
+            with self.subTest(action=action), tempfile.TemporaryDirectory() as tmp:
+                session = FakeSession(state_dir=tmp)
+                self.s = session
+                old_lines = [
+                    L("回合1/5", 900, 150), L("出牌3", 1400, 250), L("弃牌3", 400, 250),
+                    L("对方", 1700, 300), L("回合", 500, 150),
+                ]
+                new_lines = [dict(item) for item in old_lines]
+                new_lines[badge_index]["t"] = new_badge
+                # During the score animation the buttons are still visible but
+                # their remaining counts are unreadable.
+                scoring_lines = [dict(item) for item in old_lines]
+                scoring_lines[1]["t"] = "出牌"
+                scoring_lines[2]["t"] = "弃牌"
+
+                def read(_frame):
+                    if not session.clicks:
+                        return [dict(item) for item in old_lines]
+                    source = new_lines if session.clock >= settled_at else scoring_lines
+                    return [dict(item) for item in source]
+
+                session.ocr_handler = read
+                r = self.new_runner(session=session, mode="pilot")
+                cards = hand_cards(5)
+                best = {"牌型": "同族", "分数": 50}
+                status = r._status(old_lines)[0]
+                chosen = ("play", [1], best) if action == "play" else ("discard", [1], best)
+                with mock.patch.object(r, "_hand", return_value=(session.frame, cards)), \
+                     mock.patch.object(r, "_select"), \
+                     mock.patch.object(r, "_num", side_effect=[100, 500]), \
+                     mock.patch.object(r, "_read_num", return_value=100), \
+                     mock.patch.object(r, "_verify_target", return_value=500), \
+                     mock.patch.object(pilot.decision, "choose_play", return_value=chosen):
+                    self.assertIsNone(r.pilot.hand(old_lines, status))
+
+                name = "出牌" if action == "play" else "弃牌"
+                self.assertEqual(session.clicks, [(float(button[0]), float(button[1]), 0.2)])
+                self.assertEqual(r.st["plays"], 2 if action == "play" else 3)
+                self.assertEqual(r.st["disc"], 2 if action == "discard" else 3)
+                self.assertGreaterEqual(session.clock, settled_at)
+                self.assertLess(session.clock, settled_at + runner._SETTLE_SLOW_POLL)
+                self.assertIn(f"{name}仍在等待结果，改为低频观察（不会重复{name}）", session.texts())
+                self.assertIn(f"{name}点击后画面已变化但结果尚未确认，继续观察（不会重复{name}）", session.texts())
+                for failure in ("停止重试", "重试点击", "未生效", "点击后画面已变化但未确认"):
+                    self.assertNotIn(failure, session.texts())
+
+    def test_pilot_victory_reward_click_accepts_shop_page_mentioning_clue(self):
+        """Real 2026-12-25 logs: dismissing the reward landed on the shop, whose
+        item descriptions also contain "秘密线索". Confirmation must reuse the
+        reward-page predicate instead of waiting for that shared word to vanish."""
+        shop = page([
+            L("桌边服务", 509, 248), L("知情者1/5", 300, 300),
+            L("秘密线索数量加倍，最高20", 700, 500),
+            L("回合结束时获得4则秘密线索。", 700, 560),
+            L("下一回合", 1204, 967),
+        ])
+        reward = page([
+            L("[秘密线索]获得", 960, 200), L("竞秘成功", 960, 250),
+            L("胜利奖励", 960, 300), L("剩余出牌次数", 960, 350),
+            L("回合1/14", 960, 400), L("点击空白处继续", 960, 500),
+        ], click_transition(shop, expected=(960.0, 250.0)))
+        self.s.set_page(reward)
+        r = self.new_runner(mode="pilot", pilot_idle_timeout=2.0)
+        r.st["cur_round"] = "1/14"
+
+        with mock.patch.object(r, "_shop", return_value=False) as shop_step:
+            self.assertEqual(r._pilot_run(), "idle")
+
+        shop_step.assert_called_once()
+        self.assertEqual(self.s.clicks, [(960.0, 250.0, 0.2)])
+        self.assertEqual(self.s.texts().count("胜利 1/14"), 1)
+        self.assertNotIn("桌面点击未生效", self.s.texts())
+        self.assertNotIn("停止重试", self.s.texts())
+
 
 class ShopVerificationTests(RunnerTestBase):
     ROW = (8, "同心拉格", 857, 476, None)

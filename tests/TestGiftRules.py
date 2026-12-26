@@ -1403,8 +1403,9 @@ class DailyOrderMigrationTests(TestCase):
         self.assertEqual(order, list(DAILY_DEFAULT_ORDER))
         self.assertIsInstance(order, list)
         self.assertEqual(order, [
-            "training", "estate", "gifts", "roam", "pass", "plan", "activity", "mail", "coffee_idle",
+            "training", "estate", "gifts", "roam", "pass", "plan", "activity", "mail",
         ])
+        self.assertNotIn("coffee_idle", order)
         self.assertLess(order.index(GIFT_STEP_ID), order.index("roam"))
         self.assertLess(order.index(GIFT_STEP_ID), order.index("footprint") if "footprint" in order else 99)
         self.assertNotIn(GIFT_STEP_ID, LEGACY_DEFAULT_DAILY_ORDER[: LEGACY_DEFAULT_DAILY_ORDER.index("roam")])
@@ -1455,8 +1456,11 @@ class DailyOrderMigrationTests(TestCase):
             self.assertFalse(result.migrated_legacy_default)
             self.assertEqual(result.version, max(version, GIFT_ORDER_VERSION))
         legacy_shaped_random = ("mail", "training", "estate", "roam", "pass", "plan", "activity", "gifts", "coffee_idle")
-        self.assertEqual(migrate_daily_order(legacy_shaped_random).order, legacy_shaped_random)
-        self.assertFalse(migrate_daily_order(legacy_shaped_random).changed)
+        retired = migrate_daily_order(legacy_shaped_random)
+        self.assertEqual(retired.order, tuple(step for step in legacy_shaped_random if step != "coffee_idle"))
+        self.assertTrue(retired.changed)
+        self.assertEqual(retired.version, GIFT_ORDER_VERSION)
+        self.assertNotIn("coffee_idle", retired.order)
 
     def test_missing_order_yields_new_default(self):
         for version in (0, 6):
@@ -1467,8 +1471,9 @@ class DailyOrderMigrationTests(TestCase):
 
     def test_version_marker_prevents_reapplying_legacy_default_migration(self):
         # A user on the current version may deliberately put gifts back at the end.
-        result = migrate_daily_order(LEGACY_DEFAULT_DAILY_ORDER, version=GIFT_ORDER_VERSION)
-        self.assertEqual(result.order, LEGACY_DEFAULT_DAILY_ORDER)
+        current_shape = tuple(step for step in LEGACY_DEFAULT_DAILY_ORDER if step != "coffee_idle")
+        result = migrate_daily_order(current_shape, version=GIFT_ORDER_VERSION)
+        self.assertEqual(result.order, current_shape)
         self.assertFalse(result.changed)
         self.assertFalse(result.migrated_legacy_default)
         self.assertEqual(result.version, GIFT_ORDER_VERSION)
@@ -1476,8 +1481,8 @@ class DailyOrderMigrationTests(TestCase):
         self.assertEqual(missing.order, DAILY_DEFAULT_ORDER)
         self.assertFalse(missing.changed)
         # A newer saved version stays untouched and is not lowered.
-        newer = migrate_daily_order(("a", "b", "gifts"), version=9)
-        self.assertEqual(newer.version, 9)
+        newer = migrate_daily_order(("a", "b", "gifts"), version=GIFT_ORDER_VERSION + 1)
+        self.assertEqual(newer.version, GIFT_ORDER_VERSION + 1)
         self.assertEqual(newer.order, ("a", "b", "gifts"))
 
     def test_malformed_version_is_treated_as_unmigrated(self):
@@ -1485,8 +1490,13 @@ class DailyOrderMigrationTests(TestCase):
             result = migrate_daily_order(LEGACY_DEFAULT_DAILY_ORDER, version=version)  # type: ignore[arg-type]
             self.assertEqual(result.order, DAILY_DEFAULT_ORDER, version)
             self.assertTrue(result.migrated_legacy_default, version)
-        result = migrate_daily_order(LEGACY_DEFAULT_DAILY_ORDER, version="7")
-        self.assertEqual(result.order, LEGACY_DEFAULT_DAILY_ORDER)
+        result = migrate_daily_order(LEGACY_DEFAULT_DAILY_ORDER, version=str(GIFT_ORDER_VERSION))
+        self.assertEqual(
+            result.order,
+            tuple(step for step in LEGACY_DEFAULT_DAILY_ORDER if step != "coffee_idle"),
+        )
+        self.assertTrue(result.changed)
+        self.assertFalse(result.migrated_legacy_default)
 
     def test_input_order_is_not_mutated(self):
         source = ["x", "roam", "y", "gifts"]

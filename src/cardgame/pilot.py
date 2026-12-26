@@ -75,9 +75,10 @@ class CardGamePilot:
         pure wait and reaching the warning threshold only logs a warning. The
         hand click passes ``retry_after`` and the pre-click OCR signature: at
         that point it returns ``'unchanged'`` only when the screen never moved
-        (so the caller may retry once), or ``'changed'`` when OCR changed but
-        did not reach an acknowledged state (so the caller must stop). Pause
-        and stop still propagate immediately.
+        (so the caller may retry once). If OCR changed but the result is not
+        readable yet, the click may already have been accepted and only the
+        scoring animation is slow: keep observing without replaying the action.
+        Pause and stop still propagate immediately.
 
         The final discard is the one exception to requiring a readable new count:
         when the local discard count has reached zero, the game can stop showing
@@ -144,10 +145,11 @@ class CardGamePilot:
                 return "confirmed"
             if not slow_logged and now >= slow_at:
                 slow_logged = True
-                r._log(
-                    f"{name}仍在等待结果，改为低频观察"
-                    + ("（画面未变化将重试）" if deadline is not None else f"（不会重复{name}）")
-                )
+                if deadline is not None and not moved:
+                    note = "（画面未变化将重试）"
+                else:
+                    note = f"（不会重复{name}）"
+                r._log(f"{name}仍在等待结果，改为低频观察{note}")
             if not warn_logged and now >= warn_at:
                 warn_logged = True
                 r._log(
@@ -155,8 +157,13 @@ class CardGamePilot:
                     f"继续低频观察"
                 )
             if deadline is not None and now >= deadline:
-                r._next_lines = lines
-                return "changed" if moved else "unchanged"
+                if not moved:
+                    r._next_lines = lines
+                    return "unchanged"
+                # OCR moved on but the new result is not readable yet. The
+                # click may have been accepted; replaying it could act twice.
+                deadline = None
+                r._log(f"{name}点击后画面已变化但结果尚未确认，继续观察（不会重复{name}）")
             r._sleep(_SETTLE_SLOW_POLL if slow_logged else _ACTION_POLL)
 
     def wait_markers_gone(self, markers, timeout):
@@ -178,19 +185,23 @@ class CardGamePilot:
             if r.session.now() >= deadline:
                 return False
 
-    def table_click(self, x, y, markers, timeout):
+    def table_click(self, x, y, markers, timeout, *, still=None):
         """Click a table control, verify its marker disappears, retrying once.
 
         The original delay is retained as the worst-case timeout.  If a label
         remains readable and nothing else changed, click again after the full
         observation window. A changed but unexpected page is not clicked again.
+        ``still`` optionally replaces the marker check with a predicate on the
+        current OCR lines that decides whether the dismissed state is still on
+        screen; ``markers`` then only labels the failure message.
         """
         r = self.runner
         before = r._look()
+        still_visible = still or (lambda lines: any(marker in _text(lines) for marker in markers))
         ok, _ = r._click_verified(
             x,
             y,
-            lambda lines: not any(marker in _text(lines) for marker in markers),
+            lambda lines: not still_visible(lines),
             name="桌面",
             timeout=timeout,
             delay=0.2,
@@ -359,15 +370,12 @@ class CardGamePilot:
             if attempt:
                 r._log(f"{action_name}点击后画面未变化，重试点击（第{attempt + 1}次）")
                 r._click(*(PLAY_BTN if action == "play" else DISC_BTN), 0.2)
-            outcome = self.settle_action(
+            if self.settle_action(
                 action,
                 retry_after=_PLAY_SETTLE if action == "play" else _DISCARD_SETTLE,
                 baseline=_ocr_signature(before),
-            )
-            if outcome == "confirmed":
+            ) == "confirmed":
                 return None
-            if outcome == "changed":
-                raise _Stop(f"{action_name}点击后画面已变化但未确认，停止重试")
         raise _Stop(f"{action_name}点击未生效，重试后仍未确认")
 
     def run(self):
@@ -427,7 +435,10 @@ class CardGamePilot:
                 r._log("胜利", st.get("cur_round"))
                 # clue/victory page: skip at once, then wait until the reward
                 # heading is really gone instead of always sleeping a full second
-                r._table_click(960, 250, ("胜利奖励", "秘密线索"), 1.0)
+                r._table_click(
+                    960, 250, ("胜利奖励", "秘密线索"), 1.0,
+                    still=lambda lines: _table_victory_reward(_text(lines)),
+                )
             elif ("出牌" in t or "弃牌" in t) and ("对方" in t or "火漆" in t) and "回合" in t:
                 status, _ = r._status(ls)
                 r._pilot_hand(ls, status)

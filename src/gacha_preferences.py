@@ -28,7 +28,9 @@ class GachaPreferences:
     def __init__(self, path: Path | str | None = None):
         self.path = Path(path) if path is not None else default_preferences_path()
         self._hidden: list[str] = []
-        self._art_network = False
+        # Fetching character artwork online is on by default; an explicit
+        # opt-out saved by the user is honoured in _load().
+        self._art_network = True
         self._load()
 
     def _load(self) -> None:
@@ -41,10 +43,15 @@ class GachaPreferences:
         hidden = raw.get("hidden_pools", [])
         if isinstance(hidden, list):
             self._hidden = [item.strip() for item in hidden if isinstance(item, str) and item.strip()][:256]
-        self._art_network = raw.get("art_network") is True
+        # Older preference files predate the artwork option, so a missing key
+        # keeps the default (enabled).  Only an explicit false turns it off.
+        value = raw.get("art_network", True)
+        self._art_network = value if isinstance(value, bool) else True
+        self._reduced_motion = raw.get("reduced_motion") is True
 
     def _save(self) -> None:
-        payload = {"version": 1, "hidden_pools": list(self._hidden), "art_network": self._art_network}
+        payload = {"version": 1, "hidden_pools": list(self._hidden), "art_network": self._art_network,
+                   "reduced_motion": bool(self._reduced_motion)}
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             temp = self.path.with_name(self.path.name + ".tmp")

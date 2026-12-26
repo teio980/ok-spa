@@ -2,6 +2,7 @@ import time
 
 from ok import Logger
 from src.account_rotation import ROTATION_HALT, ROTATION_IDLE
+from src.click_timing import CLICK_AFTER_SLEEP, click_task_relative
 from src.diagnostic_log import record_diagnostic
 from src.task_diagnostics import describe_box, record_poll
 from src.tasks.GameTriggerTask import GameTriggerTask
@@ -114,15 +115,19 @@ class AutoLoginTask(ForegroundGuard, GameTriggerTask):
         if not self._is_foreground():  # 匹配期间切到其他窗口则丢弃结果。
             record_poll(self, "focus_lost_after_match", box=describe_box(box))
             return False  # 不计入冷却。
-        # 用户提供的登录界面截图：点一下底部的「CLICK TO START」即可进入游戏。
-        self.click_relative(*LOGIN_CLICK_POINT, after_sleep=0.1)
+        # 用户提供的登录界面截图：悬停后先复查焦点和输入守卫，再点底部
+        # 「CLICK TO START」；点击返回值不能证明生效，后续轮询继续识别画面。
+        if not click_task_relative(
+                self, *LOGIN_CLICK_POINT, recheck=self._confirm_login_click):
+            record_poll(self, "guard_blocked_after_hover", box=describe_box(box))
+            return False
         clicked_at = time.monotonic()
         self._last_click_at = clicked_at
         record_diagnostic(
             self, "login_clicked",
             box=describe_box(box),
             click_point=LOGIN_CLICK_POINT,
-            after_sleep=0.1,
+            after_sleep=CLICK_AFTER_SLEEP,
         )
         self.info_set("Last Match", f"{box.confidence:.2f}")
         self.log_info(
@@ -130,6 +135,14 @@ class AutoLoginTask(ForegroundGuard, GameTriggerTask):
             notify=True,
         )
         return True
+
+    def _confirm_login_click(self):
+        if not self._is_foreground():
+            return False
+        check = getattr(self, "_input_guard_check", None)
+        if not callable(check):
+            return True
+        return check()
 
     def _advance_rotation(self):
         """Advance the optional account rotation; report what the frame may do.

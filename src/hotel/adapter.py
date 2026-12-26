@@ -16,11 +16,6 @@ class HotelSession(ForegroundSession):
     STOPPED_MESSAGE = "任务已停止"
     NOT_FOREGROUND_MESSAGE = "游戏不在前台或任务已暂停，已停止"
     SCREENSHOT_PREFIX = "hotel"
-    # A 45 ms press was occasionally dropped by the game during a frame hitch
-    # right after registration.  Keep a normal press long enough to span a
-    # couple of frames at low frame rates.
-    CLICK_DOWN_TIME = 0.08
-    CLICK_AFTER_SLEEP = 0.08
     FOREGROUND_NAVIGATION_MESSAGE = "未能将游戏切回前台，未在旅馆中移动"
 
     def __init__(self, task):

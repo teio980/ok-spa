@@ -5,6 +5,7 @@ from ok import Logger
 from ok.task.exceptions import TaskDisabledException
 
 from src import keybindings
+from src.click_timing import click_task_relative
 from src.daily_navigation import (BACK as NAV_BACK, MENU as NAV_MENU, PageObservation,
                                   UNKNOWN as NAV_UNKNOWN, WORLD as NAV_WORLD, classify_frame,
                                   return_home)
@@ -129,11 +130,13 @@ class AutoEstateTask(ForegroundGuard, MyBaseTask):
             if key == "esc":
                 key = keybindings.key_for("back")
             self.send_key(key, down_time=KEY_HOLD_SECONDS, after_sleep=0.35)
+            return True
         else:
             x, y = action.point
             geometry = getattr(self._reader, "last_geometry", None)
             rx, ry = map_reference_point(x, y, (REF_WIDTH, REF_HEIGHT), geometry)
-            self.click_relative(rx, ry, after_sleep=0.35)
+            return click_task_relative(
+                self, rx, ry, recheck=self._input_guard_check)
 
     def _execute(self, action, run):
         """Recheck the action on a brand-new frame, then (and only then) input."""
@@ -189,7 +192,10 @@ class AutoEstateTask(ForegroundGuard, MyBaseTask):
             run.abort(code, decision.detail)
             return False
         try:
-            self._send(action)
+            if not self._send(action):
+                run.abort("input_guard", "The input guard refused the click after hover; "
+                          "no click was sent.")
+                return False
         except Exception as error:
             if is_task_cancel(error):
                 raise

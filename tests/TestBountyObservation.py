@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from src import keybindings
 from src.bounty import observation as observation_module
 from src.bounty.model import Page
+from src.click_timing import CLICK_AFTER_SLEEP, CLICK_HOLD_SECONDS, CLICK_HOVER_SECONDS
 from src.bounty.observation import (
     BountyObservationDriver,
     BountyObservationError,
@@ -360,8 +361,8 @@ class DialogueDriverTests(unittest.TestCase):
         self.assertEqual(click["kind"], "relative")
         self.assertAlmostEqual(click["rx"], 0.5)
         self.assertAlmostEqual(click["ry"], 0.5)
-        self.assertEqual(click["down_time"], 0.10)
-        self.assertEqual(click["after_sleep"], 0.35)
+        self.assertEqual(click["down_time"], CLICK_HOLD_SECONDS)
+        self.assertEqual(click["after_sleep"], CLICK_AFTER_SLEEP)
         self.assertEqual(self.task.keys, [])
         self.assertEqual(result.reason, "已确认对话结束，进入可操作界面")
 
@@ -456,9 +457,10 @@ class DialogueDriverTests(unittest.TestCase):
         self.assertEqual(len(self.task.clicks), 1)
         self.assertEqual(
             events,
-            [("move", 0.5, 0.5), ("click", 0.5, 0.5, 0.10, 0.35)],
+            [("move", 0.5, 0.5),
+             ("click", 0.5, 0.5, CLICK_HOLD_SECONDS, CLICK_AFTER_SLEEP)],
         )
-        self.assertEqual(self.clock.sleeps[:1], [0.08])
+        self.assertEqual(self.clock.sleeps[:1], [CLICK_HOVER_SECONDS])
 
     def test_advance_key_uses_configured_story_advance_key(self):
         self.view = DialogueView(present=True, advance_key=True)
@@ -645,8 +647,8 @@ class ObservationDriverTests(unittest.TestCase):
         click = self.task.clicks[0]
         self.assertAlmostEqual(click["rx"], 120 / 1920)
         self.assertAlmostEqual(click["ry"], 180 / 1080)
-        self.assertEqual(click["down_time"], 0.10)
-        self.assertEqual(click["after_sleep"], 0.35)
+        self.assertEqual(click["down_time"], CLICK_HOLD_SECONDS)
+        self.assertEqual(click["after_sleep"], CLICK_AFTER_SLEEP)
         self.assertEqual(self.task.keys, [])
         self.assertEqual(result.elapsed, 0.4)
         self.assertIn("结束观察", result.reason)

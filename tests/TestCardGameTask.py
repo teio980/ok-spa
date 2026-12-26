@@ -104,21 +104,23 @@ class TestCardSession(unittest.TestCase):
         session = CardSession(task)
         with patch("src.cardgame.adapter.time.sleep") as sleep:
             session.click(960, 540, delay=0.7)
+        task.move_relative.assert_called_once_with(0.5, 0.5)
         task.click_relative.assert_called_once_with(
-            0.5, 0.5, down_time=0.06, after_sleep=0.08)
+            0.5, 0.5, down_time=0.08, after_sleep=0.06)
         # 等待必须经过任务时钟，暂停期间不能按真实时间结束等待。
-        task.sleep.assert_called_once_with(0.7)
+        self.assertEqual(task.sleep.call_args_list,
+                         [unittest.mock.call(0.03), unittest.mock.call(0.7)])
         sleep.assert_not_called()
 
     def test_click_checks_foreground_before_and_after_input(self):
         task = make_task()
-        task._is_foreground.side_effect = [True, False]
+        task._is_foreground.side_effect = [True, True, False]
         with patch("src.cardgame.adapter.time.sleep") as sleep:
             with self.assertRaises(CardGameExit):
                 CardSession(task).click(960, 540, delay=0.7)
         task.click_relative.assert_called_once()
         sleep.assert_not_called()
-        task.sleep.assert_not_called()
+        task.sleep.assert_called_once_with(0.03)
 
     def test_ocr_normalises_lines_and_filters_account_id_corner(self):
         task = make_task()

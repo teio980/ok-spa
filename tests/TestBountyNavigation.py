@@ -12,6 +12,7 @@ from src.bounty.navigation import (
     BountySession,
     NavigationError,
 )
+from src.click_timing import CLICK_AFTER_SLEEP, CLICK_HOLD_SECONDS, CLICK_HOVER_SECONDS
 
 ENTRY_WORD = OcrWord("悬赏缉录", 300, 500, 160, 36)
 ENTRY_LABEL = "主菜单第二页没找到「悬赏缉录」"
@@ -233,8 +234,8 @@ class BountySessionClickTests(unittest.TestCase):
             task.events,
             [
                 ("move", 0.5, 0.5),
-                ("sleep", 0.08),
-                ("click", 0.5, 0.5, 0.10, 0.35),
+                ("sleep", CLICK_HOVER_SECONDS),
+                ("click", 0.5, 0.5, CLICK_HOLD_SECONDS, CLICK_AFTER_SLEEP),
                 ("sleep", 0.16),
             ],
         )
@@ -243,7 +244,8 @@ class BountySessionClickTests(unittest.TestCase):
         task = ClickTask(blocked_after_hover=True)
         with self.assertRaisesRegex(NavigationError, "用户在操作"):
             BountySession(task).click(960, 540)
-        self.assertEqual(task.events, [("move", 0.5, 0.5), ("sleep", 0.08)])
+        self.assertEqual(task.events, [("move", 0.5, 0.5),
+                                       ("sleep", CLICK_HOVER_SECONDS)])
         self.assertEqual(task.guard_calls, 2)
 
 
