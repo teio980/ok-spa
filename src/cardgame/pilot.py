@@ -22,6 +22,7 @@ try:  # imported as ``src.cardgame.pilot``
         _UNSURE_POLL,
         _UNSURE_READS,
         _campaign_page,
+        _campaign_summary,
         _ocr_signature,
         _table_round_start,
         _table_victory_reward,
@@ -49,6 +50,7 @@ except ImportError:  # pragma: no cover - direct script-style import
         _UNSURE_POLL,
         _UNSURE_READS,
         _campaign_page,
+        _campaign_summary,
         _ocr_signature,
         _table_round_start,
         _table_victory_reward,
@@ -56,6 +58,21 @@ except ImportError:  # pragma: no cover - direct script-style import
         check_action,
         confident,
         hand_size,
+    )
+
+
+def _victory_reward_dismissed(lines):
+    """判定桌内胜利奖励弹窗是否已关闭。
+
+    桌边服务商店中的部分商品描述（如“溢流”“白银生长”“机遇”“枷锁”
+    “平民史观”）以及终局结算页都会出现“秘密线索”字样，不能把全屏不存在
+    “秘密线索”作为离页条件。
+    """
+    text = _text(lines)
+    return (
+        _campaign_summary(text)
+        or ("桌边服务" in text and "下一回合" in text)
+        or (not _table_victory_reward(text) and "胜利奖励" not in text)
     )
 
 
@@ -73,11 +90,13 @@ class CardGamePilot:
         page appears. Keep normal polling during the initial grace period, then
         switch to low-frequency observation. Without ``retry_after`` this is a
         pure wait and reaching the warning threshold only logs a warning. The
-        hand click passes ``retry_after`` and the pre-click OCR signature: at
-        that point it returns ``'unchanged'`` only when the screen never moved
-        (so the caller may retry once), or ``'changed'`` when OCR changed but
-        did not reach an acknowledged state (so the caller must stop). Pause
-        and stop still propagate immediately.
+        hand click passes ``retry_after`` and the pre-click OCR signature: if
+        the screen never moved by ``retry_after``, it returns ``'unchanged'``
+        (so the caller may retry once). If OCR already changed (for example,
+        during a long multi-knower scoring animation), it switches to
+        low-frequency observation and keeps waiting up to a bounded grace
+        deadline before returning ``'changed'`` (so the caller stops without
+        re-clicking). Pause and stop still propagate immediately.
 
         The final discard is the one exception to requiring a readable new count:
         when the local discard count has reached zero, the game can stop showing
@@ -98,6 +117,13 @@ class CardGamePilot:
         moved_reads = 0
         moved = False
         deadline = started + retry_after if retry_after is not None else None
+        # 画面已变化但暂未出现新次数或换页（例如多知情者高分长计分动画）时，
+        # 不在重试阈值处立即中止，而是切入低频观察等待动画结算完成。
+        changed_deadline = (
+            started + max(float(retry_after) * 3.5, 35.0 if action == "play" else 10.0)
+            if retry_after is not None
+            else None
+        )
         r._sleep(_ACTION_POLL)
         while True:
             lines = r._look()
@@ -142,21 +168,26 @@ class CardGamePilot:
                 if exhausted_ack and not acknowledged and not page_changed:
                     r._log("弃牌次数已耗尽，最后一次弃牌按0次确认")
                 return "confirmed"
+            if deadline is not None and now >= deadline and not moved:
+                r._next_lines = lines
+                return "unchanged"
             if not slow_logged and now >= slow_at:
                 slow_logged = True
-                r._log(
-                    f"{name}仍在等待结果，改为低频观察"
-                    + ("（画面未变化将重试）" if deadline is not None else f"（不会重复{name}）")
+                suffix = (
+                    f"（不会重复{name}）"
+                    if deadline is None
+                    else "（画面已变化，继续等待结算完成）"
                 )
+                r._log(f"{name}仍在等待结果，改为低频观察{suffix}")
             if not warn_logged and now >= warn_at:
                 warn_logged = True
                 r._log(
                     f"警告：{name}结果等待已超过{int(_SETTLE_WARN_AFTER)}秒，"
                     f"继续低频观察"
                 )
-            if deadline is not None and now >= deadline:
+            if changed_deadline is not None and now >= changed_deadline:
                 r._next_lines = lines
-                return "changed" if moved else "unchanged"
+                return "changed"
             r._sleep(_SETTLE_SLOW_POLL if slow_logged else _ACTION_POLL)
 
     def wait_markers_gone(self, markers, timeout):
@@ -178,7 +209,7 @@ class CardGamePilot:
             if r.session.now() >= deadline:
                 return False
 
-    def table_click(self, x, y, markers, timeout):
+    def table_click(self, x, y, markers, timeout, *, verify=None):
         """Click a table control, verify its marker disappears, retrying once.
 
         The original delay is retained as the worst-case timeout.  If a label
@@ -187,10 +218,15 @@ class CardGamePilot:
         """
         r = self.runner
         before = r._look()
+        predicate = (
+            verify
+            if verify is not None
+            else (lambda lines: not any(marker in _text(lines) for marker in markers))
+        )
         ok, _ = r._click_verified(
             x,
             y,
-            lambda lines: not any(marker in _text(lines) for marker in markers),
+            predicate,
             name="桌面",
             timeout=timeout,
             delay=0.2,
@@ -425,9 +461,15 @@ class CardGamePilot:
                     st["rewarded_round"] = st.get("cur_round")
                     r._save_state()
                 r._log("胜利", st.get("cur_round"))
-                # clue/victory page: skip at once, then wait until the reward
-                # heading is really gone instead of always sleeping a full second
-                r._table_click(960, 250, ("胜利奖励", "秘密线索"), 1.0)
+                # 胜利奖励页跳过后可能进入含“秘密线索”商品描述的桌边服务商店，
+                # 或进入终局结算页，使用专用离页谓词避免被“秘密线索”误伤。
+                r._table_click(
+                    960,
+                    250,
+                    ("胜利奖励",),
+                    1.0,
+                    verify=_victory_reward_dismissed,
+                )
             elif ("出牌" in t or "弃牌" in t) and ("对方" in t or "火漆" in t) and "回合" in t:
                 status, _ = r._status(ls)
                 r._pilot_hand(ls, status)
