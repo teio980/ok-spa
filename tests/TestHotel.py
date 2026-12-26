@@ -2968,6 +2968,38 @@ class TestHotelEngine(unittest.TestCase):
         self.assertIn(("press", "esc"), session.actions)
         self.assertNotIn(("press", "f"), session.actions)
 
+    def test_heal_table_in_the_way_is_passed_before_walking_to_the_door(self):
+        session = FakeSession()
+
+        def reader(frame):
+            passed = ("up", "w") in session.actions
+            if session.actions.count(("down", "w")) >= 2:
+                return room_view(10, 12, "I", prompt=False, start=True)
+            view = room_view(10, 12, "I", doors=(vision.DOOR_START_AIM_X,))
+            # Live room 10: label at x=845 blocks the way, far left once passed.
+            view.locs[vision.HEAL_TABLE_SEARCH] = (OcrWord(
+                "恢复生命值", x=600 if passed else 790, y=468,
+                width=110 if not passed else 60, height=24),)
+            return view
+
+        combat = Mock()
+        combat.run.return_value = SimpleNamespace(
+            ok=False, message="测试用战斗停止。",
+            frame=np.zeros((1080, 1920, 3), dtype=np.uint8),
+        )
+        engine = HotelEngine(
+            session, reader=reader, hit_factory=lambda f: None,
+            combat_factory=lambda s: combat,
+        )
+        with patch.object(hotel_engine, "turn_view", side_effect=self.fake_turn):
+            result = engine.run()
+        self.assertEqual(result.message, "测试用战斗停止。")
+        self.assertEqual(
+            [a for a in session.actions if a[0] in ("down", "up", "press")],
+            [("down", "w"), ("down", "d"), ("up", "d"), ("up", "w"),
+             ("down", "w"), ("up", "w"), ("press", "f")],
+        )
+
     def test_four_twelve_supply_bypasses_heal_then_turns_and_starts_elite_battle(self):
         session = FakeSession()
         turns = []

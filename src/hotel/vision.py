@@ -144,6 +144,8 @@ DOOR_SEARCH = (320, 40, 1880, 500)
 # room the supply shop's label sat at y=442.  Accept whatever the search area
 # reads; the central F prompts only start below it (y=510).
 DOOR_LABEL_BOTTOM = DOOR_SEARCH[3]
+HEAL_TABLE_SEARCH = (600, 380, 1150, 580)
+HEAL_TABLE_PATH_X = (680, 1050)
 DOOR_SEARCH_NARROW = (350, 40, 1550, 500)
 # Far-away door labels shrink to about 20x12 pixels (template 61).  The OCR
 # detector skips them when the whole search area is downscaled at once, but
@@ -902,6 +904,20 @@ def door_target(
     if allow_supply:
         return supply
     return None
+
+
+def heal_table_in_path(view: FrameView) -> bool:
+    """Whether the heal table's floating label stands on the way straight ahead.
+
+    The character walks left of the screen centre, so a table in the way shows
+    its label near x=845 (room 10); once passed on its right it moves left.
+    """
+    left, right = HEAL_TABLE_PATH_X
+    return any(
+        "恢复生命" in word.text.replace(" ", "")
+        and left <= word.x + word.width / 2 <= right
+        for word in view.locate(HEAL_TABLE_SEARCH, scale=view.door_scale)
+    )
 
 
 def final_room_target(

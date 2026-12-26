@@ -49,6 +49,10 @@ SEEK_TURN = "right"
 SUPPLY_ROOM_BYPASS = (4, 12)
 SUPPLY_ROOM_BYPASS_WALK_SECONDS = 1.0
 SUPPLY_ROOM_BYPASS_WALK_LIMIT = 3
+# Other rooms (live: 10/12) can have a heal table right between the player and
+# the battle door.  Step to its right before the first W, then line up again.
+TABLE_SIDESTEP_SECONDS = 0.5
+TABLE_SIDESTEP_LIMIT = 3
 CARD_SELECT_RETRY_SECONDS = 1.0
 CARD_SELECT_TIMEOUT_SECONDS = 30.0
 CARD_CONFIRM_TIMEOUT_SECONDS = 6.0
@@ -385,6 +389,7 @@ class HotelEngine:
         self._approach_realign = False
         self._supply_turned = False
         self._supply_bypass_room = None
+        self._table_sidesteps = 0
         self._supply_bypass_at = None
         self._supply_bypass_walks = 0
         self._supply_bypass_frame = None
@@ -1206,6 +1211,23 @@ class HotelEngine:
             and view.text(vision.INTERACTION_KEY, scale=view.text_scale) == "F"
         )
 
+    def _sidestep_table(self) -> None:
+        """Briefly hold W+D past the heal table; the door is lined up again after."""
+        self.actions += 1
+        self._pending = None
+        self._table_sidesteps += 1
+        self._log("回血桌挡在路线上：短按 W+D 右前绕开，再重新对准战斗门")
+        held = []
+        try:
+            for key in ("w", "d"):
+                self.session.key_down(key)
+                held.append(key)
+            self.session.sleep(TABLE_SIDESTEP_SECONDS)
+        finally:
+            for key in reversed(held):
+                self.session.key_up(key)
+        self.session.sleep(ACTION_POLL_SECONDS)
+
     def _perform_supply_bypass(self) -> HotelResult | None:
         """Go forward-right around the heal point/NPC, then resume normal targeting."""
         self.actions += 1
@@ -1407,6 +1429,7 @@ class HotelEngine:
         self._approach_realign = False
         self._supply_turned = False
         self._supply_bypass_room = None
+        self._table_sidesteps = 0
         self._supply_bypass_at = None
         self._supply_bypass_walks = 0
         self._supply_bypass_frame = None
@@ -2333,6 +2356,16 @@ class HotelEngine:
                 )
                 if self._approach_supply:
                     self._supply_turned = action.kind == "turn"
+                elif (
+                    action.kind == "walk"
+                    and not approaching
+                    and room != SUPPLY_ROOM_BYPASS
+                    and self._table_sidesteps < TABLE_SIDESTEP_LIMIT
+                    and vision.heal_table_in_path(view)
+                ):
+                    return HotelAction(
+                        "walk_table", "右前绕开挡路的回血桌", key="wd",
+                    )
                 return action
             recent = (
                 self._door_x is not None
@@ -2665,7 +2698,7 @@ class HotelEngine:
                 return self._stop(action.label, frame)
             if action.kind in (
                 "walk", "walk_final", "walk_fifth", "walk_hourglass",
-                "walk_back", "walk_bypass",
+                "walk_back", "walk_bypass", "walk_table",
             ):
                 if not _same_action(self._pending, action):
                     self._pending = action
@@ -2675,6 +2708,9 @@ class HotelEngine:
                     self.session.sleep(ACTION_POLL_SECONDS)
                     continue
                 self._unstable = 0
+                if action.kind == "walk_table":
+                    self._sidestep_table()
+                    continue
                 if action.kind == "walk_bypass":
                     self._supply_bypass_walks += 1
                 result = self._perform_walk(
