@@ -142,6 +142,12 @@ APPROACH_BLIND_WALK_LIMIT = 2
 APPROACH_BACK_WALK_SECONDS = 2.0
 APPROACH_BACK_SIDES = ("a", "d")
 HOURGLASS_SEARCH_TIMEOUT_SECONDS = 30.0
+# While the hourglass badge is in view the search has succeeded, so the search
+# timeout must not abandon the room.  This longer limit only catches a character
+# that keeps steering onto the badge without ever reaching the prompt.
+HOURGLASS_APPROACH_TIMEOUT_SECONDS = 90.0
+# F presses that leave the room's battle hint in place are retried this often.
+MAX_BATTLE_START_RETRIES = 3
 # The next-room prompt is a separate OCR region and can vanish while the
 # camera turns or a shop sign passes over it.  Keep searching for a bounded
 # window instead of counting those frames as unrecognised input and stopping
@@ -310,6 +316,8 @@ class HotelEngine:
         self._rebook_at = None
         self._rebook_clicks = 0
         self._combat_retries = 0
+        self._battle_start_retries = 0
+        self._battle_start_room = None
         self._retry_pending = False
         self._retry_started_at = None
         self._abandon_clicked_at = None
@@ -982,6 +990,17 @@ class HotelEngine:
             return None
         if getattr(outcome, "result", None) == "defeat":
             return self._begin_retry(outcome)
+        if getattr(outcome, "result", None) == "not_started":
+            if self._battle_start_room != self.last_progress:
+                self._battle_start_room = self.last_progress
+                self._battle_start_retries = 0
+            if self._battle_start_retries < MAX_BATTLE_START_RETRIES:
+                self._battle_start_retries += 1
+                self._log(
+                    "按 F 后战斗没有开始，重新对准沙漏再试"
+                    f"（{self._battle_start_retries}/{MAX_BATTLE_START_RETRIES}）"
+                )
+                return None
         return self._stop(outcome.message, outcome.frame)
 
     def _hold_walk(
@@ -998,6 +1017,7 @@ class HotelEngine:
             keys = ["w", "d"] if bypass else ["w"]
         for key in keys:
             session.key_down(key)
+        checks = 0
         try:
             end = self.clock() + float(seconds)
             while True:
@@ -1009,13 +1029,34 @@ class HotelEngine:
                 self.guard()
                 frame = session.screen()
                 view = self.reader(frame)
-                if hourglass and self._room_start(view):
+                if hourglass:
                     # The hourglass F prompt only stays while the character is
-                    # inside the interaction range.  Notice it on this frame,
-                    # before the popup/HUD OCR runs, so W is released before
-                    # momentum carries the character past the glass.
-                    self._walk_stop_frame = frame
-                    return ("start", None)
+                    # inside the interaction range.  Release W on the label
+                    # alone, before the remaining OCR runs, so momentum does
+                    # not carry the character past the glass.
+                    if view.text(
+                        vision.INTERACTION, scale=view.text_scale,
+                    ) == "开启战斗":
+                        while keys:
+                            session.key_up(keys[-1])
+                            keys.pop()
+                        self._walk_stop_frame = frame
+                        return (
+                            ("start", None) if self._room_start(view)
+                            else ("lost", None)
+                        )
+                    # The other checks take about a second of OCR together,
+                    # long enough to run through the whole interaction range.
+                    # Do one group per frame so the prompt is read in between.
+                    outcome = self._hourglass_walk_check(view, checks % 3)
+                    checks += 1
+                    if outcome is not None:
+                        if outcome[0] == "stop":
+                            self._walk_stop_frame = frame
+                        return outcome
+                    if self.clock() >= end:
+                        return None
+                    continue
                 stop = special_stop(view)
                 if stop:
                     self._walk_stop_frame = frame
@@ -1076,23 +1117,6 @@ class HotelEngine:
                         view, room, self.clock(),
                     ) is not None:
                         return ("lost", None)
-                elif hourglass:
-                    # Reaching the hourglass returns to the normal door-choice
-                    # prompt.  Stop moving as soon as that prompt is back so
-                    # the next action can pick a door without overshooting.
-                    if room_prompt(view, room):
-                        return ("lost", None)
-                    # The hourglass badge can drift off the centre line while
-                    # walking.  Stop early and let the main loop steer again
-                    # instead of holding W past the hourglass for the whole
-                    # hold window.
-                    target = vision.hourglass_target(view)
-                    if (
-                        target is not None
-                        and abs(target[0] - vision.HOURGLASS_AIM_X)
-                        > vision.HOURGLASS_ALIGN_PX
-                    ):
-                        return ("lost", None)
                 elif fifth:
                     # A battle door may become readable again while walking to
                     # the temporary 住宿激励 waypoint in room five.  Release W
@@ -1136,6 +1160,33 @@ class HotelEngine:
         finally:
             for key in reversed(keys):
                 session.key_up(key)
+
+    def _hourglass_walk_check(self, view: FrameView, group: int):
+        """Run one group of the slower checks made while walking to the glass."""
+        if group == 0:
+            # The badge can drift off the centre line while walking.  Stop
+            # early and let the main loop steer again instead of holding W
+            # past the hourglass for the whole hold window.
+            target = vision.hourglass_target(view)
+            if (
+                target is not None
+                and abs(target[0] - vision.HOURGLASS_AIM_X)
+                > vision.HOURGLASS_ALIGN_PX
+            ):
+                return ("lost", None)
+            return None
+        if group == 1:
+            stop = special_stop(view)
+            if stop:
+                return ("stop", stop)
+            return ("lost", None) if vision.reshape_page(view) else None
+        room, _tier = room_evidence(view, include_tier=False)
+        if room is None:
+            return ("lost", None)
+        if self.last_progress and room != self.last_progress:
+            return ("room", room)
+        # The normal door-choice prompt is back: the next action picks a door.
+        return ("lost", None) if room_prompt(view, room) else None
 
     @staticmethod
     def _room_start(view: FrameView) -> bool:
@@ -2048,22 +2099,25 @@ class HotelEngine:
                     self._door_seen_at = None
                     self._door_turn_sample = None
                     self._door_turn_sample_source = None
-                elif (
-                    self._hourglass_since is not None
-                    and now - self._hourglass_since >= HOURGLASS_SEARCH_TIMEOUT_SECONDS
-                    and not self._sweep_unfinished(room, now)
-                ):
-                    return self._begin_recovery(
-                        now,
-                        "靠近沙漏后仍未出现开战提示，"
-                        f"超过 {HOURGLASS_SEARCH_TIMEOUT_SECONDS:g} 秒未找到可寻路目标",
-                    )
                 # The hourglass carries the same floating battle badge as a
                 # door (for example 精英战斗) directly above the glass.  Steer
                 # onto that badge like the final-room target: the old blind
                 # walk/turn alternation never aimed at the glass, so it only
                 # passed by instead of bringing up the F battle prompt.
                 target = vision.hourglass_target(view)
+                timeout = (
+                    HOURGLASS_SEARCH_TIMEOUT_SECONDS if target is None
+                    else HOURGLASS_APPROACH_TIMEOUT_SECONDS
+                )
+                if (
+                    now - self._hourglass_since >= timeout
+                    and not self._sweep_unfinished(room, now)
+                ):
+                    return self._begin_recovery(
+                        now,
+                        "靠近沙漏后仍未出现开战提示，"
+                        f"超过 {timeout:g} 秒未找到可寻路目标",
+                    )
                 if target is not None:
                     x = target[0]
                     self._learn_door_gain(x, now)

@@ -3272,6 +3272,127 @@ class TestHotelEngine(unittest.TestCase):
         )
         self.assertEqual(combat.run.call_count, 1)
 
+    def _walking_engine(self, session, reader):
+        engine = HotelEngine(session, reader=reader, hit_factory=lambda f: None)
+        engine.last_progress = (5, 12)
+        return engine
+
+    def test_hourglass_walk_reads_the_prompt_between_slow_checks(self):
+        # Live 5/12 log: one pass over popups, HUD and badge took about a
+        # second while W stayed down, so the character ran past the glass.
+        session = FakeSession()
+        slow = {
+            vision.MODAL_TITLE: "popup", vision.ROOM_HUD: "room",
+            vision.DOOR_SEARCH: "badge",
+        }
+        events = []
+
+        def reader(frame):
+            view = room_view(
+                5, 12, "I", doors=(vision.HOURGLASS_AIM_X,),
+                prompt=False, boss_hint=True,
+            )
+            for name in ("text", "words", "locate"):
+                def spy(box, *, _read=getattr(view, name), **kwargs):
+                    if tuple(box) == vision.INTERACTION:
+                        events.append("prompt")
+                    elif tuple(box) in slow:
+                        events.append(slow[tuple(box)])
+                    return _read(box, **kwargs)
+                setattr(view, name, spy)
+            return view
+
+        outcome = self._walking_engine(session, reader)._hold_walk(
+            1.0, hourglass=True,
+        )
+        self.assertIsNone(outcome)
+        self.assertEqual({"prompt", "popup", "room", "badge"}, set(events))
+        for left, right in zip(events, events[1:]):
+            self.assertTrue(left == right or "prompt" in (left, right), events)
+
+    def test_hourglass_walk_releases_w_before_confirming_the_prompt(self):
+        session = FakeSession()
+
+        def reader(frame):
+            view = room_view(5, 12, "I", prompt=False, start=True)
+            read = view.text
+
+            def text(box, *, scale=None):
+                if tuple(box) in (
+                    vision.INTERACTION_KEY, vision.ROOM_START_HINT,
+                ):
+                    session.actions.append("confirm")
+                return read(box, scale=scale)
+
+            view.text = text
+            return view
+
+        outcome = self._walking_engine(session, reader)._hold_walk(
+            1.0, hourglass=True,
+        )
+        self.assertEqual(outcome, ("start", None))
+        self.assertEqual(session.actions[:2], [("down", "w"), ("up", "w")])
+        self.assertEqual(session.actions.count(("up", "w")), 1)
+        self.assertIn("confirm", session.actions[2:])
+
+    def _run_missed_starts(self, misses):
+        """The first ``misses`` F presses leave the room waiting for a battle."""
+        session = FakeSession()
+        combat = Mock()
+        combat.run.side_effect = [
+            SimpleNamespace(
+                ok=False, message="战斗没有开始。", result="not_started",
+                frame=np.zeros((1080, 1920, 3), dtype=np.uint8),
+            ) for _ in range(misses)
+        ] + [SimpleNamespace(
+            ok=False, message="测试用战斗停止。",
+            frame=np.zeros((1080, 1920, 3), dtype=np.uint8),
+        )]
+        engine = HotelEngine(
+            session,
+            reader=lambda frame: room_view(5, 12, "I", prompt=False, start=True),
+            hit_factory=lambda f: None, combat_factory=lambda s: combat,
+        )
+        with patch.object(hotel_engine, "turn_view", side_effect=self.fake_turn):
+            result = engine.run()
+        return session, combat, result
+
+    def test_missed_battle_start_is_retried(self):
+        session, combat, result = self._run_missed_starts(1)
+        self.assertEqual(result.message, "测试用战斗停止。")
+        self.assertEqual(combat.run.call_count, 2)
+        self.assertEqual(session.actions.count(("press", "f")), 2)
+
+    def test_missed_battle_start_retries_are_bounded(self):
+        limit = hotel_engine.MAX_BATTLE_START_RETRIES
+        session, combat, result = self._run_missed_starts(limit + 1)
+        self.assertFalse(result.ok)
+        self.assertEqual(result.message, "战斗没有开始。")
+        self.assertEqual(combat.run.call_count, limit + 1)
+
+    def test_visible_hourglass_is_not_abandoned_by_the_search_timeout(self):
+        # Live 5/12 log: the badge was centred again (x=948) when the search
+        # timeout left the room instead of walking up to it.
+        for doors, kind in (((948,), "walk_hourglass"), ((), "press")):
+            with self.subTest(doors=doors):
+                session = FakeSession()
+                view = room_view(
+                    5, 12, "I", doors=doors, prompt=False, boss_hint=True,
+                )
+                engine = HotelEngine(
+                    session, reader=lambda frame: view,
+                    hit_factory=lambda f: None,
+                )
+                engine.register_sent = engine._tier_verified = True
+                engine.last_progress = (5, 12)
+                engine._hourglass_room = (5, 12)
+                engine._hourglass_since = 0.0
+                session.time = (
+                    hotel_engine.HOURGLASS_SEARCH_TIMEOUT_SECONDS + 1
+                )
+                action = engine._next_action(view, view.frame)
+                self.assertEqual(action.kind, kind)
+
     def test_registered_run_ignores_missing_tier_during_hourglass_search(self):
         session = FakeSession()
         view = room_view(
@@ -3290,7 +3411,7 @@ class TestHotelEngine(unittest.TestCase):
         with patch.object(
             hotel_engine, "HOURGLASS_WALK_SECONDS", 0.1,
         ), patch.object(
-            hotel_engine, "HOURGLASS_SEARCH_TIMEOUT_SECONDS", 0.5,
+            hotel_engine, "HOURGLASS_APPROACH_TIMEOUT_SECONDS", 0.5,
         ), patch.object(hotel_engine, "turn_view", side_effect=self.fake_turn):
             result = engine.run()
         self.assertFalse(result.ok)
@@ -5398,6 +5519,35 @@ class TestHotelCombat(unittest.TestCase):
         self.assertFalse(outcome.ok)
         self.assertIn("未确认简化战斗界面", outcome.message)
         self.assertEqual(session.actions, [])
+
+    def test_battle_hint_left_after_f_reports_not_started(self):
+        def reader(frame):
+            return StubView(texts={
+                vision.ROOM_START_HINT: "与目标交互后开启战斗",
+            })
+
+        outcome, session = self._run([{"hud": False}], reader=reader)
+        self.assertFalse(outcome.ok)
+        self.assertEqual(outcome.result, "not_started")
+        self.assertLess(session.clock.now, hotel_combat.START_TIMEOUT_SECONDS / 2)
+        self.assertEqual(session.actions, [])
+
+    def test_battle_hint_that_clears_while_loading_keeps_waiting(self):
+        def reader(frame):
+            texts = {}
+            if frame.get("hint"):
+                texts[vision.ROOM_START_HINT] = "与目标交互后开启战斗"
+            if frame.get("result"):
+                texts[vision.BATTLE_RESULT] = frame["result"]
+            return StubView(texts=texts)
+
+        frames = (
+            [{"hud": False, "hint": True}] * 25 + [{"hud": False}] * 25
+            + [{"hud": True, "locked": True}] * 2
+            + [{"hud": False}] * 10 + [{"hud": False, "result": "战斗胜利"}]
+        )
+        outcome, _session = self._run(frames, reader=reader)
+        self.assertTrue(outcome.ok)
 
     def test_fight_timeout_releases_left(self):
         with patch.object(hotel_combat, "FIGHT_TIMEOUT_SECONDS", 0.5):
