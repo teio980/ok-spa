@@ -88,7 +88,6 @@ FINAL_AIM_X = DOOR_SCREEN_CENTER_X
 FINAL_ALIGN_PX = 40
 FINAL_FINE_PX = 70
 FINAL_SMALL_PX = 300
-FINAL_TARGET_Y_MIN = 100
 FINAL_TARGET_Y_MAX = 480
 # In the fifth room (template 62) the distant door badge can fade out while
 # the floating lodging-reward label is still readable.  That label is only a
@@ -885,6 +884,7 @@ def door_choice_details(
     The third value is ``False`` when the battle target came only from a
     template match.  Callers can then ignore a template-only icon while a
     recently seen shop label is merely flickering out for a frame.
+    ``quick`` skips the tiled battle-label scan once a shop sign is read.
     """
     battle, supply, labeled = _door_groups(view, quick=quick)
     return (
@@ -950,6 +950,11 @@ def supply_walk_target(view: FrameView) -> tuple[int, int] | None:
     return found[0] if found else None
 
 
+def final_room_cleared(view: FrameView) -> bool:
+    """Whether the hint that appears once the final boss is dead is shown."""
+    return "交互后结算本局" in view.text(ROOM_START_HINT, scale=view.text_scale)
+
+
 def final_room_target(
     view: FrameView, stage: str = "reward",
 ) -> tuple[int, int] | None:
@@ -957,8 +962,8 @@ def final_room_target(
 
     Only the world label is searched; the left-hand objective text and the
     central F prompt are deliberately excluded by the search region and the
-    vertical bounds.  The caller must already have confirmed that the boss is
-    defeated, because the checkout label can also appear as a page title.
+    vertical bound.  The caller must already have confirmed the cleared final
+    room, because the checkout label can also appear as a page title.
     """
     if stage not in FINAL_TARGET_LABELS:
         raise ValueError(f"最终房结算阶段无效：{stage}")
@@ -968,7 +973,7 @@ def final_room_target(
         if target not in _door_key(word.text):
             continue
         x, y = word.center
-        if not (FINAL_TARGET_Y_MIN <= y <= FINAL_TARGET_Y_MAX):
+        if y > FINAL_TARGET_Y_MAX:
             continue
         if word.width < 20 or word.width > 360 or word.height < 10:
             continue
@@ -1510,15 +1515,17 @@ def settlement_action(
     """
     if stage not in FINAL_TARGET_LABELS:
         raise ValueError(f"最终房结算阶段无效：{stage}")
-    if view.text(MODAL_TITLE, scale=view.text_scale) == "住宿激励":
-        return None
     interaction = view.text(SETTLEMENT_INTERACTION, scale=view.text_scale)
     if stage == "reward":
-        if "领取" not in interaction and "住宿激励" not in interaction:
-            return None
-        return HotelAction("press", SETTLEMENT_REWARD_PRESS, key="f")
-    if "退房离店" not in interaction:
+        wanted = "领取" in interaction or "住宿激励" in interaction
+    else:
+        wanted = "退房离店" in interaction
+    if not wanted or (
+        view.text(MODAL_TITLE, scale=view.text_scale) == "住宿激励"
+    ):
         return None
+    if stage == "reward":
+        return HotelAction("press", SETTLEMENT_REWARD_PRESS, key="f")
     return HotelAction("press", SETTLEMENT_EXIT_PRESS, key="f")
 
 

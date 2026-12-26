@@ -996,8 +996,11 @@ class HotelEngine:
                 # not let a stale pre-battle hourglass hint walk the player
                 # back toward the target and start another fight.
                 self._final_cleared_room = self.last_progress
-                self._set_final_stage("reward")
-                self._log("首领已击败，开始寻找「住宿激励」结算点")
+                self._set_final_stage(self._first_final_stage())
+                self._log(
+                    "首领已击败，开始寻找"
+                    f"「{self._final_target_name(self._final_stage)}」"
+                )
             return None
         if getattr(outcome, "result", None) == "defeat":
             return self._begin_retry(outcome)
@@ -1040,18 +1043,19 @@ class HotelEngine:
                 self.guard()
                 frame = session.screen()
                 view = self.reader(frame)
-                if hourglass:
-                    # The hourglass F prompt only stays while the character is
-                    # inside the interaction range.  Release W on the label
-                    # alone, before the remaining OCR runs, so momentum does
-                    # not carry the character past the glass.
-                    if view.text(
-                        vision.INTERACTION, scale=view.text_scale,
-                    ) == "开启战斗":
+                if hourglass or final:
+                    # An F prompt only stays while the character is inside its
+                    # interaction range.  Release W as soon as it is read,
+                    # before any other OCR runs, so momentum does not carry
+                    # the character past the hourglass, reward or exit.
+                    prompt = self._interaction_prompt(view, final)
+                    if prompt is not None:
                         while keys:
                             session.key_up(keys[-1])
                             keys.pop()
                         self._walk_stop_frame = frame
+                        if final:
+                            return ("settlement", prompt)
                         return (
                             ("start", None) if self._room_start(view)
                             else ("lost", None)
@@ -1059,7 +1063,8 @@ class HotelEngine:
                     # The other checks take about a second of OCR together,
                     # long enough to run through the whole interaction range.
                     # Do one group per frame so the prompt is read in between.
-                    outcome = self._hourglass_walk_check(view, checks % 3)
+                    outcome = self._interaction_walk_check(
+                        view, checks % 3, final)
                     checks += 1
                     if outcome is not None:
                         if outcome[0] == "stop":
@@ -1076,22 +1081,6 @@ class HotelEngine:
                     if bypass:
                         self._walk_stop_frame = frame
                     return ("lost", None)
-                # In the cleared final room the central F prompt can appear
-                # while W is still held.  Check it before HUD OCR and stop
-                # immediately: waiting for another stable main-loop frame
-                # lets the player's momentum carry them past the reward or
-                # checkout point before F is pressed.
-                if (
-                    final
-                    and self._final_cleared_room is not None
-                    and self._final_cleared_room == self.last_progress
-                ):
-                    prompt = vision.settlement_action(
-                        view, self._final_stage or "reward",
-                    )
-                    if prompt is not None:
-                        self._walk_stop_frame = frame
-                        return ("settlement", prompt)
                 room, _tier = room_evidence(view, include_tier=False)
                 if room is None:
                     if bypass:
@@ -1099,14 +1088,7 @@ class HotelEngine:
                     return ("lost", None)
                 if self.last_progress and room != self.last_progress:
                     return ("room", room)
-                final_cleared = (
-                    final and self._final_cleared_room == room
-                )
-                if self._room_start(view) or (
-                    final
-                    and not final_cleared
-                    and vision.final_boss_action(view) is not None
-                ):
+                if self._room_start(view):
                     self._walk_stop_frame = frame
                     return ("start", None)
                 if bypass:
@@ -1137,8 +1119,7 @@ class HotelEngine:
                     ) is not None:
                         return ("lost", None)
                 elif (
-                    not final
-                    and self._approach_started_at is not None
+                    self._approach_started_at is not None
                     and not self._approach_supply
                 ):
                     # The chosen battle door can drift left of the aim point
@@ -1155,7 +1136,7 @@ class HotelEngine:
                         < vision.DOOR_AIM_X - vision.DOOR_ALIGN_PX
                     ):
                         return ("lost", None)
-                elif not final:
+                else:
                     if self._approach_supply:
                         target = vision.supply_walk_target(view)
                         aim = vision.SUPPLY_WALK_AIM_X
@@ -1176,9 +1157,19 @@ class HotelEngine:
             for key in reversed(keys):
                 session.key_up(key)
 
-    def _hourglass_walk_check(self, view: FrameView, group: int):
-        """Run one group of the slower checks made while walking to the glass."""
+    def _interaction_prompt(self, view: FrameView, final: bool):
+        """Return the F prompt a walk is heading for, or None if not in range."""
+        if final:
+            return vision.settlement_action(
+                view, self._final_stage or self._first_final_stage())
+        label = view.text(vision.INTERACTION, scale=view.text_scale)
+        return label if label == "开启战斗" else None
+
+    def _interaction_walk_check(self, view: FrameView, group: int, final: bool):
+        """Run one group of the slower checks made while walking to an F prompt."""
         if group == 0:
+            if final:
+                return None
             # The badge can drift off the centre line while walking.  Stop
             # early and let the main loop steer again instead of holding W
             # past the hourglass for the whole hold window.
@@ -1196,10 +1187,13 @@ class HotelEngine:
                 return ("stop", stop)
             return ("lost", None) if vision.reshape_page(view) else None
         room, _tier = room_evidence(view, include_tier=False)
+        room = self._confirmed_room(view, room)
         if room is None:
             return ("lost", None)
         if self.last_progress and room != self.last_progress:
             return ("room", room)
+        if final:
+            return None
         # The normal door-choice prompt is back: the next action picks a door.
         return ("lost", None) if room_prompt(view, room) else None
 
@@ -1364,7 +1358,7 @@ class HotelEngine:
         self, action: HotelAction,
     ) -> HotelResult | None:
         """Press F immediately after spotting a final-room prompt mid-walk."""
-        stage = self._final_stage or "reward"
+        stage = self._final_stage or self._first_final_stage()
         if self._settlement_presses >= MAX_SETTLEMENT_PRESSES:
             return self._stop(
                 self._final_press_failure_message(stage),
@@ -1414,6 +1408,27 @@ class HotelEngine:
         return None
 
     # ---- state -----------------------------------------------------------
+    def _first_final_stage(self) -> str:
+        """Where to go once the final boss is dead; the reward is optional."""
+        return "exit" if self.reward == "decline" else "reward"
+
+    def _confirmed_room(
+        self, view: FrameView, room: tuple[int, int] | None,
+    ) -> tuple[int, int] | None:
+        """Stay in the cleared final room while its settlement hint is shown.
+
+        Floating labels can cover the room counter there.  The hint exists in
+        no other room, so the counter does not have to be read again.
+        """
+        if (
+            room is None
+            and self._final_cleared_room is not None
+            and self._final_cleared_room == self.last_progress
+            and vision.final_room_cleared(view)
+        ):
+            return self._final_cleared_room
+        return room
+
     def _set_final_stage(self, stage: str | None):
         """Switch the post-boss target and clear the previous steering memory."""
         self._final_stage = stage
@@ -1949,6 +1964,7 @@ class HotelEngine:
         room, tier = room_evidence(
             view, expected=self.expected_tier, include_tier=needs_tier,
         )
+        room = self._confirmed_room(view, room)
         if room is not None:
             # After clicking Exit the settlement animation can still expose a
             # stale room HUD for a frame.  It must not be mistaken for a new
@@ -2039,21 +2055,22 @@ class HotelEngine:
             if (
                 final_room
                 and self._final_cleared_room != room
-                and "交互后结算本局" in view.text(
-                    vision.ROOM_START_HINT, scale=view.text_scale,
-                )
+                and vision.final_room_cleared(view)
             ):
                 # This persistent hint appears as soon as the boss dies, so
                 # it proves the fight is over but is not an interaction prompt.
                 self._final_cleared_room = room
-                self._set_final_stage("reward")
-                self._log("通过最终房提示确认首领已击败，开始寻找「住宿激励」结算点")
+                self._set_final_stage(self._first_final_stage())
+                self._log(
+                    "通过最终房提示确认首领已击败，开始寻找"
+                    f"「{self._final_target_name(self._final_stage)}」"
+                )
             if final_room and self._final_cleared_room == room:
-                # After the boss dies, walk to the floating 住宿激励 label and
-                # press F only when the central interaction prompt appears.
-                # Declining or claiming that reward moves to the second stage,
-                # 退房离店; only then may the checkout prompt be pressed.
-                stage = self._final_stage or "reward"
+                # After the boss dies, walk to the floating label of the current
+                # stage and press F only at its central prompt.  A run that
+                # claims the reward goes to 住宿激励 first; one that declines it
+                # has nothing to do there and goes straight to 退房离店.
+                stage = self._final_stage or self._first_final_stage()
                 target_name = self._final_target_name(stage)
                 prompt = vision.settlement_action(view, stage)
                 if prompt is not None:

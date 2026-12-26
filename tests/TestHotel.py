@@ -3393,11 +3393,6 @@ class TestHotelEngine(unittest.TestCase):
         )
         self.assertEqual(combat.run.call_count, 1)
 
-    def _walking_engine(self, session, reader):
-        engine = HotelEngine(session, reader=reader, hit_factory=lambda f: None)
-        engine.last_progress = (5, 12)
-        return engine
-
     def test_far_target_is_lined_up_precisely_only_before_the_first_step(self):
         engine = HotelEngine(
             FakeSession(), reader=lambda frame: None, hit_factory=lambda f: None,
@@ -4174,7 +4169,7 @@ class TestHotelEngine(unittest.TestCase):
         )
         self.assertEqual(_clicks(session), [])
 
-    def test_full_free_run_selects_cards_declines_bonus_and_exits(self):
+    def test_full_free_run_selects_cards_and_goes_straight_to_the_exit(self):
         session = FakeSession()
         combat = Mock()
         combat.run.return_value = SimpleNamespace(ok=True, message="战斗胜利。", frame=None)
@@ -4195,27 +4190,19 @@ class TestHotelEngine(unittest.TestCase):
                 if selects < 2:
                     return card_view("礼宾卡选择", selected=False)
                 return card_view("礼宾卡选择", selected=True)
-            if press_f == 3 and clicks == 0:
+            if press_f == 3:
+                # Declining the optional reward means there is no reason to
+                # visit 住宿激励: go straight to the exit.
                 if turns == 0:
-                    return final_target_view("reward", x=1074, current=1, total=1)
+                    return final_target_view("exit", x=1074, current=1, total=1)
                 if downs == 0:
-                    return final_target_view("reward", x=960, current=1, total=1)
-                return final_target_view(
-                    "reward", x=960, interaction="领取奖励", current=1, total=1,
-                )
-            if press_f == 4 and clicks == 0:
-                return bonus_modal_view()
-            if clicks == 1 and press_f == 4:
-                if turns == 1:
-                    return final_target_view("exit", x=809, current=1, total=1)
-                if downs < 2:
                     return final_target_view("exit", x=960, current=1, total=1)
                 return final_target_view(
                     "exit", x=960, interaction="退房离店", current=1, total=1,
                 )
-            if clicks == 1 and press_f == 5:
+            if clicks == 0:
                 return reward_popup_view()
-            if clicks == 2:
+            if clicks == 1:
                 return settlement_page_view()
             return home_view()
 
@@ -4232,10 +4219,10 @@ class TestHotelEngine(unittest.TestCase):
         self.assertIn("已完成希尔伯特旅馆免费流程并退出", result.message)
         self.assertIn("1/1", result.message)
         self.assertEqual([c[1:] for c in _clicks(session)], [
-            (615, 755), (300, 800), (793, 988),
+            (300, 800), (793, 988),
         ])
         self.assertEqual(
-            sum(1 for a in session.actions if a == ("press", "f")), 5,
+            sum(1 for a in session.actions if a == ("press", "f")), 4,
         )
         self.assertEqual(
             sum(1 for a in session.actions if a == ("press", "2")), 2,
@@ -4398,6 +4385,36 @@ class TestHotelEngine(unittest.TestCase):
         presses = [a for a in session.actions if a[0] == "press"]
         self.assertEqual(presses[0], ("press", "f"))
         self.assertTrue(any(a == ("press", "esc") for a in presses))
+
+    def test_declining_run_goes_straight_to_the_exit(self):
+        # Live room 12: close to the exit its label stands at y=98 while the
+        # large reward label covers the room counter.
+        view = final_target_view("exit", x=960)
+        view.locs[vision.DOOR_SEARCH] = (
+            OcrWord("退房离店", x=912, y=85, width=96, height=26),)
+        session, engine = self._cleared_final_engine(lambda frame: view)
+        engine.reward = "decline"
+        engine._final_cleared_room = None
+        self.assertEqual(engine._next_action(view, view.frame).kind, "walk_final")
+        self.assertEqual(engine._final_stage, "exit")
+        view.wordmap[vision.ROOM_HUD] = ("进度", "12/12宿激励", "辉煌岁月层级难度I")
+        self.assertEqual(vision.room_evidence(view, include_tier=False)[0], None)
+        action = engine._next_action(view, view.frame)
+        self.assertEqual(action.kind, "walk_final")
+        self.assertIn("退房离店", action.label)
+
+    def test_unreadable_counter_is_not_assumed_outside_the_cleared_room(self):
+        view = room_view(12, 12, "I", prompt=False)
+        view.wordmap[vision.ROOM_HUD] = ()
+        _session, engine = self._cleared_final_engine(lambda frame: view)
+        self.assertIsNone(engine._confirmed_room(view, None))
+
+    def test_claiming_run_does_not_skip_the_reward_for_the_exit(self):
+        view = final_target_view("exit", x=960)
+        session, engine = self._cleared_final_engine(lambda frame: view)
+        engine.reward = "single"
+        self.assertEqual(engine._next_action(view, view.frame).kind, "turn")
+        self.assertEqual(engine._final_stage, "reward")
 
     def test_final_exit_stage_survives_settlement_search_recovery(self):
         hint_only = settlement_prompt_view(12, 12, interaction="")
@@ -4879,6 +4896,41 @@ class TestHotelEngine(unittest.TestCase):
             engine._settlement_pressed_at,
             2 * hotel_engine.WALK_POLL_SECONDS,
         )
+
+    def test_final_walk_reads_the_prompt_between_all_slower_checks(self):
+        # Live room 12: W stayed down through a second of other OCR per frame,
+        # so F was pressed after running past the exit.
+        events = []
+        released = []
+
+        def reader(frame):
+            shown = len(events) >= 8
+            view = final_target_view(
+                "exit", x=960, interaction="退房离店" if shown else None)
+            for name in ("text", "words", "locate"):
+                def spy(box, *, _read=getattr(view, name), **kwargs):
+                    if tuple(box) == vision.SETTLEMENT_INTERACTION:
+                        events.append("prompt")
+                    elif tuple(box) == vision.ROOM_HUD:
+                        events.append("room")
+                    if shown:
+                        released.append(tuple(box))
+                    return _read(box, **kwargs)
+                setattr(view, name, spy)
+            return view
+
+        session, engine = self._cleared_final_engine(reader)
+        engine._set_final_stage("exit")
+        outcome = engine._hold_walk(3.0, final=True)
+        self.assertEqual(outcome[0], "settlement")
+        self.assertEqual(session.actions, [("down", "w"), ("up", "w")])
+        # Three prompt readings for every reading of the room counter.
+        self.assertGreaterEqual(
+            events.count("prompt"), 3 * events.count("room"))
+        self.assertIn("room", events)
+        # Nothing but the prompt itself is read before W is released.
+        self.assertEqual(
+            released, [vision.SETTLEMENT_INTERACTION, vision.MODAL_TITLE])
 
     def test_final_walk_accepts_prompt_when_room_hud_is_unreadable(self):
         prompt = final_target_view("exit", x=960, interaction="退房离店")
