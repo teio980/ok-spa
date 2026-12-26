@@ -1002,6 +1002,77 @@ class PilotInvariantTests(RunnerTestBase):
                 self.assertEqual(session.clicks, [(960.0, 250.0, 0.2)])
                 self.assertEqual(session.texts().count("交回推关流程"), 1)
 
+    def test_pilot_victory_reward_accepts_shop_with_secret_clue_descriptions(self):
+        # 商店商品（溢流、白银生长、机遇等）的描述包含“秘密线索”，点击胜利奖励
+        # 进入桌边服务商店后不能将其误判为旧弹窗未消失。
+        for item_name, desc in (
+            ("溢流", "秘密线索数量加倍，最高20"),
+            ("白银生长", "回合结束时获得4则秘密线索。"),
+            ("机遇", "7%概率获得20则秘密线索)"),
+        ):
+            with self.subTest(item=item_name), tempfile.TemporaryDirectory() as tmp:
+                session = FakeSession(state_dir=tmp)
+                shop = page([
+                    L("桌边服务", 900, 120),
+                    L(item_name, 1200, 500),
+                    L(desc, 1280, 560),
+                    L("知情者0/5", 300, 300),
+                    L("下一回合", 1203, 967),
+                ])
+                reward = page([
+                    L("[秘密线索]获得", 960, 200),
+                    L("竞秘成功", 960, 250),
+                    L("胜利奖励", 960, 300),
+                    L("剩余出牌次数", 960, 350),
+                    L("回合2/14", 960, 400),
+                ], click_transition(shop, expected=(960.0, 250.0)))
+                session.set_page(reward)
+                r = CardGameRunner(session, mode="pilot", pilot_idle_timeout=2.0)
+                r.st["cur_round"] = "2/14"
+                with mock.patch.object(r, "_shop", return_value=False) as shop_mock:
+                    self.assertEqual(r._pilot_run(), "idle")
+                shop_mock.assert_called_once()
+                self.assertEqual(session.clicks, [(960.0, 250.0, 0.2)])
+                self.assertNotIn("桌面点击未生效", session.texts())
+
+    def test_pilot_victory_reward_accepts_final_summary_with_residual_labels(self):
+        final_summary = page([
+            L("[秘密线索]获得", 1376, 458),
+            L("竞秘成功", 447, 521),
+            L("胜利奖励", 1314, 505),
+            L("剩余出牌次数", 1335, 535),
+            L("回合14/14", 444, 575),
+            L("结算", *FIX["结算"]),
+            L("红藤尽头", 1219, 970),
+        ])
+        reward = page([
+            L("[秘密线索]获得", 960, 200),
+            L("胜利奖励", 960, 300),
+            L("剩余出牌次数", 960, 350),
+        ], click_transition(final_summary, expected=(960.0, 250.0)))
+        self.s.set_page(reward)
+        r = self.new_runner(mode="pilot", pilot_idle_timeout=2.0)
+        r.st["cur_round"] = "14/14"
+        self.assertEqual(r._pilot_run(), "idle")
+        self.assertEqual(self.s.clicks, [(960.0, 250.0, 0.2)])
+        self.assertEqual(self.s.texts().count("交回推关流程"), 1)
+
+    def test_pilot_victory_reward_still_stops_when_click_leaves_overlay_visible(self):
+        for label, lines in (
+            ("完整胜利弹窗", [L("胜利奖励", 960, 300), L("剩余出牌次数", 960, 350)]),
+            ("漏读奖励标题", [L("竞秘成功", 960, 250), L("回合2/14", 960, 400)]),
+        ):
+            with self.subTest(label), tempfile.TemporaryDirectory() as tmp:
+                session = FakeSession(state_dir=tmp)
+                session.set_page(page(lines))
+                r = CardGameRunner(session, mode="pilot", pilot_idle_timeout=2.0)
+                with self.assertRaisesRegex(CardGameExit, "桌面点击未生效"):
+                    r._pilot_run()
+                self.assertEqual(
+                    session.clicks,
+                    [(960.0, 250.0, 0.2), (960.0, 250.0, 0.2)],
+                )
+
     def test_pilot_clicks_round_start_when_header_shows_red_vine_end_difficulty(self):
         # Actual OCR logged at 2026-12-24 17:22:40: at difficulty VII the
         # in-table round-start header prints "红藤尽头" under the round count,
@@ -1434,6 +1505,72 @@ class HandAndActionGuardTests(RunnerTestBase):
         self.assertIn("出牌点击后画面未变化，重试点击（第2次）", self.s.texts())
         self.assertNotIn("未生效", self.s.texts())
 
+    def test_long_scoring_animation_after_play_waits_in_low_frequency_and_confirms(self):
+        # 多知情者高分计分动画可能超过 10 秒且期间隐藏出牌计数；画面已变化时应
+        # 切入低频观察等待动画结束，而不是在 10 秒阈值处直接中止。
+        old_lines = [
+            L("回合10/12", 900, 150), L("出牌4", 1400, 250), L("弃牌4", 400, 250),
+            L("对方", 1700, 300), L("回合", 500, 150),
+        ]
+        anim_lines = [
+            L("回合10/12", 900, 150), L("本次出牌得分", 960, 200),
+            L("15516", 960, 260), L("对方:8000", 1700, 300),
+        ]
+        win_lines = [L("胜利奖励", 960, 300), L("剩余出牌次数", 960, 350)]
+        clicked_at = [None]
+
+        def on_click(fake, x, y):
+            if (x, y) == PLAY_BTN:
+                clicked_at[0] = fake.clock
+
+        self.s.set_page(old_lines, on_click=on_click)
+        self.s.ocr_handler = lambda _frame: (
+            old_lines
+            if clicked_at[0] is None
+            else (anim_lines if self.s.clock - clicked_at[0] < 16.0 else win_lines)
+        )
+        r = self.new_runner(mode="pilot")
+        cards = hand_cards(5)
+        best = {"牌型": "成对", "分数": 20001}
+        status = r._status(old_lines)[0]
+        with mock.patch.object(r, "_hand", return_value=(self.s.frame, cards)), \
+             mock.patch.object(r, "_select"), \
+             mock.patch.object(r, "_num", side_effect=[0, 8000]), \
+             mock.patch.object(r, "_read_num", return_value=0), \
+             mock.patch.object(r, "_verify_target", return_value=8000), \
+             mock.patch.object(pilot.decision, "choose_play", return_value=("play", [1], best)):
+            self.assertIsNone(r.pilot.hand(old_lines, status))
+
+        self.assertEqual(self.s.clicks, [(float(PLAY_BTN[0]), float(PLAY_BTN[1]), 0.2)])
+        self.assertIn(runner._SETTLE_SLOW_POLL, self.s.sleeps)
+        self.assertIn("画面已变化，继续等待结算完成", self.s.texts())
+        self.assertNotIn("重试点击", self.s.texts())
+
+    def test_changed_screen_without_acknowledgement_stops_after_grace_deadline(self):
+        old_lines = [
+            L("回合10/12", 900, 150), L("出牌4", 1400, 250), L("弃牌4", 400, 250),
+            L("对方", 1700, 300), L("回合", 500, 150),
+        ]
+        stuck_lines = [L("异常未知页面", 960, 540)]
+        self.s.set_page(old_lines, on_click=click_transition(page(stuck_lines)))
+        r = self.new_runner(mode="pilot")
+        cards = hand_cards(5)
+        best = {"牌型": "成对", "分数": 20001}
+        status = r._status(old_lines)[0]
+        with mock.patch.object(r, "_hand", return_value=(self.s.frame, cards)), \
+             mock.patch.object(r, "_select"), \
+             mock.patch.object(r, "_num", side_effect=[0, 8000]), \
+             mock.patch.object(r, "_read_num", return_value=0), \
+             mock.patch.object(r, "_verify_target", return_value=8000), \
+             mock.patch.object(pilot.decision, "choose_play", return_value=("play", [1], best)):
+            with self.assertRaisesRegex(CardGameExit, "出牌点击后画面已变化但未确认，停止重试"):
+                r.pilot.hand(old_lines, status)
+
+        self.assertEqual(self.s.clicks, [(float(PLAY_BTN[0]), float(PLAY_BTN[1]), 0.2)])
+        self.assertGreaterEqual(self.s.clock, 35.0)
+        self.assertNotIn("重试点击", self.s.texts())
+
+
     def test_changed_but_unconfirmed_hand_keeps_observing_without_stopping_or_reclicking(self):
         """Real 2026-12-25 logs: scoring animations changed OCR at once but hid
         the new counter past the 10 s play / 3 s discard observation switch.
@@ -1451,8 +1588,6 @@ class HandAndActionGuardTests(RunnerTestBase):
                 ]
                 new_lines = [dict(item) for item in old_lines]
                 new_lines[badge_index]["t"] = new_badge
-                # During the score animation the buttons are still visible but
-                # their remaining counts are unreadable.
                 scoring_lines = [dict(item) for item in old_lines]
                 scoring_lines[1]["t"] = "出牌"
                 scoring_lines[2]["t"] = "弃牌"
@@ -1483,38 +1618,10 @@ class HandAndActionGuardTests(RunnerTestBase):
                 self.assertEqual(r.st["disc"], 2 if action == "discard" else 3)
                 self.assertGreaterEqual(session.clock, settled_at)
                 self.assertLess(session.clock, settled_at + runner._SETTLE_SLOW_POLL)
-                self.assertIn(f"{name}仍在等待结果，改为低频观察（不会重复{name}）", session.texts())
+                self.assertIn(f"{name}仍在等待结果，改为低频观察（画面已变化，继续等待结算完成）", session.texts())
                 self.assertIn(f"{name}点击后画面已变化但结果尚未确认，继续观察（不会重复{name}）", session.texts())
                 for failure in ("停止重试", "重试点击", "未生效", "点击后画面已变化但未确认"):
                     self.assertNotIn(failure, session.texts())
-
-    def test_pilot_victory_reward_click_accepts_shop_page_mentioning_clue(self):
-        """Real 2026-12-25 logs: dismissing the reward landed on the shop, whose
-        item descriptions also contain "秘密线索". Confirmation must reuse the
-        reward-page predicate instead of waiting for that shared word to vanish."""
-        shop = page([
-            L("桌边服务", 509, 248), L("知情者1/5", 300, 300),
-            L("秘密线索数量加倍，最高20", 700, 500),
-            L("回合结束时获得4则秘密线索。", 700, 560),
-            L("下一回合", 1204, 967),
-        ])
-        reward = page([
-            L("[秘密线索]获得", 960, 200), L("竞秘成功", 960, 250),
-            L("胜利奖励", 960, 300), L("剩余出牌次数", 960, 350),
-            L("回合1/14", 960, 400), L("点击空白处继续", 960, 500),
-        ], click_transition(shop, expected=(960.0, 250.0)))
-        self.s.set_page(reward)
-        r = self.new_runner(mode="pilot", pilot_idle_timeout=2.0)
-        r.st["cur_round"] = "1/14"
-
-        with mock.patch.object(r, "_shop", return_value=False) as shop_step:
-            self.assertEqual(r._pilot_run(), "idle")
-
-        shop_step.assert_called_once()
-        self.assertEqual(self.s.clicks, [(960.0, 250.0, 0.2)])
-        self.assertEqual(self.s.texts().count("胜利 1/14"), 1)
-        self.assertNotIn("桌面点击未生效", self.s.texts())
-        self.assertNotIn("停止重试", self.s.texts())
 
 
 class ShopVerificationTests(RunnerTestBase):
