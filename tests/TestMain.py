@@ -3,7 +3,7 @@ import threading
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import ANY, Mock, PropertyMock, patch
+from unittest.mock import ANY, Mock, PropertyMock, call, patch
 
 import cv2
 import numpy as np
@@ -14,9 +14,7 @@ from ok.test.TaskTestCase import TaskTestCase
 from src.config import config
 from src.combat_input import combat_input
 from src.tasks.AutoBattleTask import AutoBattleTask
-from src.tasks.AutoDodgeTask import AutoDodgeTask
 from src.tasks.AutoEstateTask import AutoEstateTask
-from src.tasks.AutoResolveTask import AutoResolveTask
 
 IMAGE_DIR = os.path.join(os.path.dirname(__file__), 'images')
 IMAGE = os.path.join(IMAGE_DIR, 'main.png')
@@ -49,8 +47,6 @@ class TestOkSpaTasks(TaskTestCase):
 
     task_class = AutoEstateTask
     config = config
-    auto_task = None
-    dodge_task = None
     battle_task = None
 
     @classmethod
@@ -58,22 +54,14 @@ class TestOkSpaTasks(TaskTestCase):
         super().setUpClass()
         from ok import og
         from ok.test import ok
-        cls.auto_task = AutoResolveTask(og.executor, None)
-        cls.auto_task.feature_set = ok.feature_set
-        cls.auto_task.after_init(executor=ok.task_executor, scene=ok.task_executor.scene)
-        cls.dodge_task = AutoDodgeTask(og.executor, None)
-        cls.dodge_task.feature_set = ok.feature_set
-        cls.dodge_task.after_init(executor=ok.task_executor, scene=ok.task_executor.scene)
         cls.battle_task = AutoBattleTask(og.executor, None)
         cls.battle_task.after_init(executor=ok.task_executor, scene=ok.task_executor.scene)
 
     def setUp(self):
         self.task.config.reset_to_default()
-        self.auto_task.config.reset_to_default()
-        self.auto_task._last_click_at = 0.0
-        self.dodge_task.config.reset_to_default()
-        self.dodge_task._last_press_at = 0.0
         self.battle_task.config.reset_to_default()
+        self.battle_task._last_click_at = 0.0
+        self.battle_task._last_press_at = 0.0
         # Trigger tasks take this runtime flag from their saved config in
         # on_create(); resetting default_config here does not re-run on_create.
         self.battle_task._enabled = True
@@ -114,8 +102,6 @@ class TestOkSpaTasks(TaskTestCase):
                 ('src.tasks.AutoLoginTask', 'AutoLoginTask'),
                 ('src.tasks.AutoSkipStoryTask', 'AutoSkipStoryTask'),
                 ('src.tasks.AutoCollectCluesTask', 'AutoCollectCluesTask'),
-                ('src.tasks.AutoResolveTask', 'AutoResolveTask'),
-                ('src.tasks.AutoDodgeTask', 'AutoDodgeTask'),
                 ('src.tasks.AutoBattleTask', 'AutoBattleTask'),
                 ('src.tasks.AutoMapTravelTask', 'AutoMapTravelTask'),
                 ('src.tasks.AutoQteAssistTask', 'AutoQteAssistTask'),
@@ -153,309 +139,260 @@ class TestOkSpaTasks(TaskTestCase):
             task = task_class(og.executor, None)
             self.assertTrue(task.support_schedule_task, task_class.__name__)
 
-    # ---- AutoResolveTask (trigger task) ----
+    # ---- 合并后的自动战斗：设置项、注册与提示响应 ----
 
-    def test_prompt_tasks_poll_at_twenty_five_hertz(self):
-        self.assertEqual(self.auto_task.trigger_interval, 0.04)
-        self.assertEqual(self.dodge_task.trigger_interval, 0.04)
+    def test_prompt_polling_uses_twenty_five_hertz_for_attack_and_prompts(self):
+        self.assertEqual(self.battle_task.trigger_interval, 0.04)
 
-    def test_auto_resolve_is_enabled_trigger_and_registered(self):
-        self.assertIsInstance(self.auto_task, TriggerTask)
-        self.assertGreater(self.auto_task.trigger_interval, 0)
-        self.assertTrue(self.auto_task.config.get("_enabled"))
-        self.assertIn(['src.tasks.AutoResolveTask', 'AutoResolveTask'], REGISTERED_TRIGGER_TASKS)
+    def test_merged_combat_task_is_enabled_trigger_and_only_one_is_registered(self):
+        task = self.battle_task
+        self.assertIsInstance(task, TriggerTask)
+        self.assertGreater(task.trigger_interval, 0)
+        self.assertTrue(task.config.get("_enabled"))
+        self.assertEqual(task.name, "Auto Battle")
+        self.assertFalse(hasattr(task, "trigger_branch"))
+        self.assertIsNone(task.group_name)
+        names = [name for _, name in REGISTERED_TRIGGER_TASKS]
+        self.assertIn("AutoBattleTask", names)
+        self.assertNotIn("AutoResolveTask", names)
+        self.assertNotIn("AutoDodgeTask", names)
+        for retired in ("AutoResolveTask", "AutoDodgeTask"):
+            self.assertFalse(
+                os.path.exists(os.path.join(os.path.dirname(__file__), "..", "src", "tasks", f"{retired}.py")),
+                retired,
+            )
 
-    def test_auto_resolve_defaults(self):
-        self.assertNotIn("Prompt Text", self.auto_task.config)
-        self.assertNotIn("OCR Threshold", self.auto_task.config)
-        self.assertEqual(self.auto_task.config.get("Left"), 0.42)
-        self.assertEqual(self.auto_task.config.get("Top"), 0.62)
-        self.assertEqual(self.auto_task.config.get("Right"), 0.58)
-        self.assertEqual(self.auto_task.config.get("Bottom"), 0.76)
-        self.assertEqual(self.auto_task.config.get("Match Threshold"), 0.60)
-        self.assertEqual(self.auto_task.config.get("Click Cooldown (s)"), 0.8)
+    def test_merged_prompt_defaults_live_in_the_combat_task(self):
+        task = self.battle_task
+        self.assertNotIn("Prompt Text", task.config)
+        self.assertNotIn("OCR Threshold", task.config)
+        for legacy_key in ("Left", "Top", "Right", "Bottom", "Match Threshold",
+                           "Click Cooldown (s)", "Key Hold (s)", "Press Cooldown (s)"):
+            self.assertNotIn(legacy_key, task.config, legacy_key)
+        for prefix in ("Resolve ", "Dodge "):
+            self.assertEqual(task.config.get(f"{prefix}Left"), 0.42)
+            self.assertEqual(task.config.get(f"{prefix}Top"), 0.62)
+            self.assertEqual(task.config.get(f"{prefix}Right"), 0.58)
+            self.assertEqual(task.config.get(f"{prefix}Bottom"), 0.76)
+            self.assertEqual(task.config.get(f"{prefix}Match Threshold"), 0.60)
+            self.assertEqual(task.config.get(f"{prefix}Cooldown (s)"), 0.8)
+            for suffix in ("Left", "Top", "Right", "Bottom", "Match Threshold", "Cooldown (s)"):
+                self.assertIn(f"{prefix}{suffix}", task.config_description)
+        self.assertIs(task.config.get("Auto Resolve"), True)
+        self.assertIs(task.config.get("Auto Dodge"), True)
+        self.assertEqual(task.config.get("Dodge Key"), "shift")
+        self.assertEqual(task.config.get("Dodge Key Hold (s)"), 0.05)
 
-    def test_auto_resolve_validate_region(self):
-        for key, value in (("Left", 0.1), ("Right", 0.9), ("Top", 0.1), ("Bottom", 0.9)):
-            self.assertIsNone(self.auto_task.validate_config(key, value), key)
-        for key, value in (("Left", -0.01), ("Left", 1.01), ("Top", -1), ("Bottom", 2),
-                           ("Left", "0.5"), ("Left", True)):
-            self.assertIsNotNone(self.auto_task.validate_config(key, value), (key, value))
-        self.assertIsNotNone(self.auto_task.validate_config("Left", 0.8))   # Left == Right
-        self.assertIsNotNone(self.auto_task.validate_config("Right", 0.2))
-        self.assertIsNotNone(self.auto_task.validate_config("Top", 0.8))
-        self.assertIsNotNone(self.auto_task.validate_config("Bottom", 0.25))
+    def test_merged_prompt_validate_region(self):
+        task = self.battle_task
+        for prefix in ("Resolve ", "Dodge "):
+            for edge, value in (("Left", 0.1), ("Right", 0.9), ("Top", 0.1), ("Bottom", 0.9)):
+                self.assertIsNone(task.validate_config(f"{prefix}{edge}", value), f"{prefix}{edge}")
+            for edge, value in (("Left", -0.01), ("Left", 1.01), ("Top", -1), ("Bottom", 2),
+                                ("Left", "0.5"), ("Left", True), ("Right", True)):
+                self.assertIsNotNone(task.validate_config(f"{prefix}{edge}", value), (prefix, edge, value))
+            self.assertIsNotNone(task.validate_config(f"{prefix}Left", 0.8))   # Left >= Right
+            self.assertIsNotNone(task.validate_config(f"{prefix}Right", 0.2))
+            self.assertIsNotNone(task.validate_config(f"{prefix}Top", 0.8))
+            self.assertIsNotNone(task.validate_config(f"{prefix}Bottom", 0.25))
 
-    def test_auto_resolve_validate_prompt_threshold_and_cooldown(self):
-        self.assertIsNone(self.auto_task.validate_config("Match Threshold", 0.3))
-        self.assertIsNone(self.auto_task.validate_config("Match Threshold", 0.99))
-        self.assertIsNotNone(self.auto_task.validate_config("Match Threshold", -0.1))
-        self.assertIsNotNone(self.auto_task.validate_config("Match Threshold", 1.1))
-        self.assertIsNotNone(self.auto_task.validate_config("Match Threshold", True))
-        self.assertIsNone(self.auto_task.validate_config("Click Cooldown (s)", 0))
-        self.assertIsNotNone(self.auto_task.validate_config("Click Cooldown (s)", -1))
-        self.assertIsNotNone(self.auto_task.validate_config("Click Cooldown (s)", 11))
-        self.assertIsNotNone(self.auto_task.validate_config("Click Cooldown (s)", True))
+    def test_merged_prompt_validate_threshold_cooldown_and_switches(self):
+        task = self.battle_task
+        for prefix in ("Resolve ", "Dodge "):
+            self.assertIsNone(task.validate_config(f"{prefix}Match Threshold", 0.3))
+            self.assertIsNone(task.validate_config(f"{prefix}Match Threshold", 0.99))
+            for bad in (-0.1, 1.1, True, "0.6"):
+                self.assertIsNotNone(task.validate_config(f"{prefix}Match Threshold", bad), bad)
+            self.assertIsNone(task.validate_config(f"{prefix}Cooldown (s)", 0))
+            self.assertIsNone(task.validate_config(f"{prefix}Cooldown (s)", 10))
+            for bad in (-1, 11, True, "0.8"):
+                self.assertIsNotNone(task.validate_config(f"{prefix}Cooldown (s)", bad), bad)
+        for key, value in (("Dodge Key", "shift"), ("Dodge Key", "Space"), ("Dodge Key", "e"),
+                           ("Dodge Key Hold (s)", 0.1), ("Dodge Key Hold (s)", 0.0)):
+            self.assertIsNone(task.validate_config(key, value), (key, value))
+        for key, bad in (("Dodge Key Hold (s)", -0.1), ("Dodge Key Hold (s)", 1.1),
+                         ("Dodge Key Hold (s)", False), ("Dodge Key", ""),
+                         ("Dodge Key", "not_a_key"), ("Dodge Key", 1)):
+            self.assertIsNotNone(task.validate_config(key, bad), (key, bad))
+        for flag in ("Auto Resolve", "Auto Dodge"):
+            self.assertIsNone(task.validate_config(flag, False))
+            self.assertIsNone(task.validate_config(flag, True))
+            for bad in (1, 0, "true", None):
+                self.assertIsNotNone(task.validate_config(flag, bad), (flag, bad))
 
     def test_auto_resolve_presses_space_on_prompt(self):
         self.set_image(RESOLVE_IMAGE)
-        with patch.object(self.auto_task, "_is_foreground", return_value=True), \
-                patch.object(self.auto_task, "right_click") as right_click, \
-                patch.object(self.auto_task, "send_key") as send_key:
-            result = self.auto_task.run()
+        with patch.object(self.battle_task, "_is_foreground", return_value=True), \
+                patch.object(self.battle_task, "right_click") as right_click, \
+                patch.object(self.battle_task, "mouse_down") as mouse_down, \
+                patch.object(self.battle_task, "mouse_up") as mouse_up, \
+                patch.object(self.battle_task, "send_key") as send_key:
+            result = self.battle_task.run()
         self.assertTrue(result)
         right_click.assert_not_called()
+        mouse_down.assert_not_called()
+        mouse_up.assert_not_called()
         send_key.assert_called_once_with("space", down_time=0.045, after_sleep=0.05)
-        self.assertEqual(self.auto_task.info_get("Last Prompt"), "化解")
+        self.assertEqual(self.battle_task.info_get("Last Prompt"), "化解")
 
     def test_auto_resolve_never_moves_or_clicks_the_mouse_on_any_backend(self):
         self.set_image(RESOLVE_IMAGE)
         for backend_supports_stationary in (False, True):
             with self.subTest(stationary=backend_supports_stationary), \
-                    patch.object(self.auto_task, "_is_foreground", return_value=True), \
-                    patch("src.tasks.AutoResolveTask.supports_stationary_click",
-                          return_value=backend_supports_stationary, create=True), \
-                    patch.object(self.auto_task, "right_click") as right_click, \
-                    patch.object(self.auto_task, "send_key") as send_key:
-                self.auto_task._last_click_at = 0.0
-                self.assertTrue(self.auto_task.run())
+                    patch.object(self.battle_task, "_is_foreground", return_value=True), \
+                    patch("src.tasks.AutoBattleTask.supports_stationary_click",
+                          return_value=backend_supports_stationary), \
+                    patch.object(self.battle_task, "right_click") as right_click, \
+                    patch.object(self.battle_task, "mouse_down") as mouse_down, \
+                    patch.object(self.battle_task, "mouse_up") as mouse_up, \
+                    patch.object(self.battle_task, "send_key") as send_key:
+                self.battle_task._last_click_at = 0.0
+                self.assertTrue(self.battle_task.run())
             right_click.assert_not_called()
+            mouse_down.assert_not_called()
+            mouse_up.assert_not_called()
             send_key.assert_called_once_with("space", down_time=0.045, after_sleep=0.05)
 
-    def test_auto_resolve_does_nothing_on_plain_frame(self):
+    def test_prompt_actions_do_nothing_on_plain_frame(self):
         self.set_image(IMAGE)
-        with patch.object(self.auto_task, "_is_foreground", return_value=True), \
-                patch.object(self.auto_task, "send_key") as send_key:
-            result = self.auto_task.run()
+        with patch.object(self.battle_task, "_is_foreground", return_value=True), \
+                patch("src.tasks.AutoBattleTask.find_combat_hud", return_value=None), \
+                patch.object(self.battle_task, "mouse_down") as mouse_down, \
+                patch.object(self.battle_task, "send_key") as send_key:
+            result = self.battle_task.run()
         self.assertFalse(result)
+        mouse_down.assert_not_called()
         send_key.assert_not_called()
 
-    def test_prompt_tasks_do_nothing_on_exit_confirm_dialog(self):
+    def test_merged_task_does_nothing_on_exit_confirm_dialog(self):
         self.set_image(EXIT_CONFIRM_IMAGE)
-        for task, action in ((self.auto_task, "send_key"), (self.dodge_task, "send_key")):
-            with self.subTest(task=task.__class__.__name__), \
-                    patch.object(task, "_is_foreground", return_value=True), \
-                    patch.object(task, action) as send:
-                self.assertFalse(task.run())
-                send.assert_not_called()
+        with patch.object(self.battle_task, "_is_foreground", return_value=True), \
+                patch("src.tasks.AutoBattleTask.find_combat_hud", return_value=None), \
+                patch.object(self.battle_task, "mouse_down") as mouse_down, \
+                patch.object(self.battle_task, "mouse_up") as mouse_up, \
+                patch.object(self.battle_task, "send_key") as send_key:
+            self.assertFalse(self.battle_task.run())
+        mouse_down.assert_not_called()
+        mouse_up.assert_not_called()
+        send_key.assert_not_called()
 
     def test_auto_resolve_does_nothing_when_game_is_not_foreground(self):
         self.set_image(RESOLVE_IMAGE)
-        with patch.object(self.auto_task, "_is_foreground", return_value=False), \
-                patch.object(self.auto_task, "send_key") as send_key:
-            result = self.auto_task.run()
+        with patch.object(self.battle_task, "_is_foreground", return_value=False), \
+                patch.object(self.battle_task, "mouse_up") as mouse_up, \
+                patch.object(self.battle_task, "send_key") as send_key:
+            result = self.battle_task.run()
         self.assertFalse(result)
+        mouse_up.assert_not_called()
         send_key.assert_not_called()
 
     def test_auto_resolve_cooldown_prevents_double_click(self):
         self.set_image(RESOLVE_IMAGE)
-        self.auto_task._last_click_at = time.monotonic()
-        with patch.object(self.auto_task, "_is_foreground", return_value=True), \
-                patch.object(self.auto_task, "send_key") as send_key:
-            result = self.auto_task.run()
+        self.battle_task._last_click_at = time.monotonic()
+        with patch.object(self.battle_task, "_is_foreground", return_value=True), \
+                patch("src.tasks.AutoBattleTask.find_combat_hud", return_value=None), \
+                patch.object(self.battle_task, "mouse_down") as mouse_down, \
+                patch.object(self.battle_task, "send_key") as send_key:
+            result = self.battle_task.run()
         self.assertFalse(result)
+        mouse_down.assert_not_called()
         send_key.assert_not_called()
 
     def test_combat_discards_prompt_on_focus_loss(self):
-        for task, action, clock, image in (
-                (self.auto_task, 'send_key', '_last_click_at', RESOLVE_IMAGE),
-                (self.dodge_task, 'send_key', '_last_press_at', DODGE_IMAGE)):
+        task = self.battle_task
+        for clock, image in (("_last_click_at", RESOLVE_IMAGE), ("_last_press_at", DODGE_IMAGE)):
             self.set_image(image)
-            with self.subTest(action=action), patch.object(task, clock, 0), \
-                    patch.object(task, '_is_foreground', side_effect=[True, False]), \
-                    patch.object(task, action) as send:
+            with self.subTest(clock=clock), \
+                    patch.object(task, clock, 0), \
+                    patch.object(task, "_is_foreground", side_effect=[True, False]), \
+                    patch.object(task, "mouse_up") as mouse_up, \
+                    patch.object(task, "send_key") as send:
                 self.assertFalse(task.run())
                 send.assert_not_called()
+                mouse_up.assert_not_called()
                 self.assertEqual(getattr(task, clock), 0)
 
-    def test_auto_resolve_is_foreground_uses_hwnd_window(self):
+    def test_foreground_guard_uses_hwnd_window(self):
         hwnd_window = Mock()
         hwnd_window.is_foreground.return_value = True
-        with patch.object(self.auto_task.executor, 'paused', False), \
-                patch.object(AutoResolveTask, "hwnd", new_callable=PropertyMock, return_value=hwnd_window):
-            self.assertTrue(self.auto_task._is_foreground())
+        task = self.battle_task
+        with patch.object(task.executor, 'paused', False), \
+                patch.object(AutoBattleTask, "hwnd", new_callable=PropertyMock, return_value=hwnd_window):
+            self.assertTrue(task._is_foreground())
         hwnd_window.is_foreground.assert_called_once_with()
 
         hwnd_window.is_foreground.return_value = False
-        with patch.object(AutoResolveTask, "hwnd", new_callable=PropertyMock, return_value=hwnd_window):
-            self.assertFalse(self.auto_task._is_foreground())
+        with patch.object(AutoBattleTask, "hwnd", new_callable=PropertyMock, return_value=hwnd_window):
+            self.assertFalse(task._is_foreground())
 
-        with patch.object(AutoResolveTask, "hwnd", new_callable=PropertyMock, return_value=None):
-            self.assertFalse(self.auto_task._is_foreground())
+        with patch.object(AutoBattleTask, "hwnd", new_callable=PropertyMock, return_value=None):
+            self.assertFalse(task._is_foreground())
 
         hwnd_window.is_foreground.side_effect = RuntimeError("window was destroyed")
-        with patch.object(AutoResolveTask, "hwnd", new_callable=PropertyMock, return_value=hwnd_window):
-            self.assertFalse(self.auto_task._is_foreground())
+        with patch.object(AutoBattleTask, "hwnd", new_callable=PropertyMock, return_value=hwnd_window):
+            self.assertFalse(task._is_foreground())
 
-    # ---- AutoDodgeTask (trigger task, grouped under Combat Assist) ----
-
-    def test_combat_tasks_use_trigger_branch_instead_of_top_level_tab(self):
-        for task in (self.auto_task, self.dodge_task):
-            self.assertEqual(task.trigger_branch, "Combat Assist")
-            self.assertIsNone(task.group_name)
-
-    def test_combat_branch_reuses_rows_and_preserves_independent_switches(self):
-        from PySide6.QtCore import QCoreApplication, QEvent
-        from ok.ui.qt.tasks.tasks_page import KIND_TRIGGER, TasksPage, communicate
-        from src.globals import Globals
-        from types import SimpleNamespace
-
-        state = {"filter": "all"}
-        with patch.object(TasksPage, 'collect_tasks', return_value=(
-            [self.task], [self.auto_task, self.dodge_task]
-        )), patch('ok.ui.qt.tasks.tasks_page.Config', return_value=state):
-            page = TasksPage()
-            self.addCleanup(page.deleteLater)
-            self.addCleanup(page.dispose)
-            window = SimpleNamespace(tasks_page=page)
-            with patch('src.app_icon.apply_icon'):
-                Globals(None).on_show_main_window(window)
-            branches = window.trigger_branches
-            page.set_filter(KIND_TRIGGER)
-            self.assertNotIn('group:Combat Assist', page.filter_tabs.keys())
-            branch = branches.branches['Combat Assist']
-            self.assertEqual(branch.rows.count(), 2)
-            for task in (self.auto_task, self.dodge_task):
-                self.assertIs(page.rows[task].parentWidget(), branch.body)
-                self.assertEqual(page.trigger_section.rows_layout.indexOf(page.rows[task]), -1)
-            with patch('ok.ui.qt.tasks.tasks_page.set_trigger_enabled') as toggle:
-                dodge_switch = page.rows[self.dodge_task].switch
-                dodge_state = dodge_switch.isChecked()
-                resolve_switch = page.rows[self.auto_task].switch
-                resolve_switch.click()
-                toggle.assert_called_once_with(self.auto_task, resolve_switch.isChecked())
-                self.assertEqual(dodge_switch.isChecked(), dodge_state)
-                toggle.reset_mock()
-                resolve_state = resolve_switch.isChecked()
-                dodge_switch.click()
-                toggle.assert_called_once_with(self.dodge_task, dodge_switch.isChecked())
-                self.assertEqual(resolve_switch.isChecked(), resolve_state)
-                toggle.reset_mock()
-                branch.header.click()
-                self.assertTrue(branch.body.isHidden())
-                page.select_task(self.dodge_task)
-                toggle.assert_not_called()
-            communicate.task_list_updated.emit()
-            QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-            self.assertIs(branches.branches['Combat Assist'], branch)
-            self.assertEqual(branch.rows.count(), 2)
-            self.assertTrue(branch.body.isHidden())
-
-    def test_tasks_page_starts_on_all_filter_instead_of_remembered_tab(self):
-        from ok.ui.qt.tasks.tasks_page import KIND_ALL, TasksPage
-        from src.globals import Globals
-        from types import SimpleNamespace
-
-        state = {"filter": "trigger"}
-        with patch.object(TasksPage, 'collect_tasks', return_value=(
-            [self.task], [self.auto_task, self.dodge_task]
-        )), patch('ok.ui.qt.tasks.tasks_page.Config', return_value=state):
-            page = TasksPage()
-            self.addCleanup(page.deleteLater)
-            self.addCleanup(page.dispose)
-            self.assertEqual(page.current_filter(), "trigger")
-            with patch('src.app_icon.apply_icon'):
-                Globals(None).on_show_main_window(SimpleNamespace(tasks_page=page))
-            self.assertEqual(page.current_filter(), KIND_ALL)
-            self.assertEqual(state["filter"], KIND_ALL)
-            self.assertFalse(page.rows[self.auto_task].isHidden())
-
-    def test_auto_dodge_is_enabled_trigger_and_registered(self):
-        self.assertIsInstance(self.dodge_task, TriggerTask)
-        self.assertGreater(self.dodge_task.trigger_interval, 0)
-        self.assertTrue(self.dodge_task.config.get("_enabled"))
-        self.assertIn(['src.tasks.AutoDodgeTask', 'AutoDodgeTask'], REGISTERED_TRIGGER_TASKS)
-
-    def test_auto_dodge_defaults(self):
-        self.assertEqual(self.dodge_task.name, "Auto Dodge")
-        self.assertNotIn("Prompt Text", self.dodge_task.config)
-        self.assertNotIn("OCR Threshold", self.dodge_task.config)
-        self.assertEqual(self.dodge_task.config.get("Dodge Key"), "shift")
-        self.assertEqual(self.dodge_task.config.get("Key Hold (s)"), 0.05)
-        self.assertEqual(self.dodge_task.config.get("Left"), 0.42)
-        self.assertEqual(self.dodge_task.config.get("Top"), 0.62)
-        self.assertEqual(self.dodge_task.config.get("Right"), 0.58)
-        self.assertEqual(self.dodge_task.config.get("Bottom"), 0.76)
-        self.assertEqual(self.dodge_task.config.get("Match Threshold"), 0.60)
-        self.assertEqual(self.dodge_task.config.get("Press Cooldown (s)"), 0.8)
-
-    def test_auto_dodge_validate_config(self):
-        for key, value in (("Left", 0.1), ("Right", 0.9), ("Top", 0.1), ("Bottom", 0.9),
-                           ("Match Threshold", 0.3), ("Match Threshold", 0.99),
-                           ("Press Cooldown (s)", 0), ("Key Hold (s)", 0.1),
-                           ("Dodge Key", "shift"), ("Dodge Key", "Space"), ("Dodge Key", "e")):
-            self.assertIsNone(self.dodge_task.validate_config(key, value), (key, value))
-        for key, value in (("Left", -0.01), ("Left", 1.01), ("Left", 0.8), ("Right", 0.2),
-                           ("Top", 0.8), ("Bottom", 0.25), ("Left", "0.5"), ("Left", True),
-                           ("Match Threshold", -0.1), ("Match Threshold", 1.1),
-                           ("Match Threshold", True),
-                           ("Press Cooldown (s)", -1), ("Press Cooldown (s)", 11),
-                           ("Press Cooldown (s)", True), ("Key Hold (s)", -0.1),
-                           ("Key Hold (s)", 1.1), ("Key Hold (s)", False),
-                           ("Dodge Key", ""), ("Dodge Key", "not_a_key"), ("Dodge Key", 1)):
-            self.assertIsNotNone(self.dodge_task.validate_config(key, value), (key, value))
+    # ---- 合并后的闪避设置与开关 ----
 
     def test_auto_dodge_presses_key_on_prompt(self):
         self.set_image(DODGE_IMAGE)
-        with patch.object(self.dodge_task, "_is_foreground", return_value=True), \
-                patch.object(self.dodge_task, "send_key") as send_key:
-            result = self.dodge_task.run()
+        with patch.object(self.battle_task, "_is_foreground", return_value=True), \
+                patch.object(self.battle_task, "mouse_down") as mouse_down, \
+                patch.object(self.battle_task, "send_key") as send_key:
+            result = self.battle_task.run()
         self.assertTrue(result)
+        mouse_down.assert_not_called()
         send_key.assert_called_once()
         self.assertEqual(send_key.call_args.args[0], "shift")
         self.assertEqual(send_key.call_args.kwargs.get("down_time"), 0.05)
-        self.assertEqual(self.dodge_task.info_get("Last Prompt"), "闪避")
+        self.assertEqual(self.battle_task.info_get("Last Prompt"), "闪避")
 
-    def test_auto_dodge_does_nothing_on_plain_frame(self):
-        self.set_image(IMAGE)
-        with patch.object(self.dodge_task, "_is_foreground", return_value=True), \
-                patch.object(self.dodge_task, "send_key") as send_key:
-            result = self.dodge_task.run()
-        self.assertFalse(result)
-        send_key.assert_not_called()
-
-    def test_auto_dodge_does_nothing_when_game_is_not_foreground(self):
+    def test_auto_dodge_uses_configured_key_and_hold(self):
         self.set_image(DODGE_IMAGE)
-        with patch.object(self.dodge_task, "_is_foreground", return_value=False), \
-                patch.object(self.dodge_task, "send_key") as send_key:
-            result = self.dodge_task.run()
-        self.assertFalse(result)
-        send_key.assert_not_called()
+        task = self.battle_task
+        task.config["Dodge Key"] = "e"
+        task.config["Dodge Key Hold (s)"] = 0.12
+        with patch.object(task, "_is_foreground", return_value=True), \
+                patch.object(task, "mouse_down"), \
+                patch.object(task, "send_key") as send_key:
+            self.assertTrue(task.run())
+        send_key.assert_called_once()
+        self.assertEqual(send_key.call_args.args[0], "e")
+        self.assertEqual(send_key.call_args.kwargs.get("down_time"), 0.12)
 
     def test_auto_dodge_cooldown_prevents_double_press(self):
         self.set_image(DODGE_IMAGE)
-        self.dodge_task._last_press_at = time.monotonic()
-        with patch.object(self.dodge_task, "_is_foreground", return_value=True), \
-                patch.object(self.dodge_task, "send_key") as send_key:
-            result = self.dodge_task.run()
+        self.battle_task._last_press_at = time.monotonic()
+        with patch.object(self.battle_task, "_is_foreground", return_value=True), \
+                patch("src.tasks.AutoBattleTask.find_combat_hud", return_value=None), \
+                patch.object(self.battle_task, "mouse_down") as mouse_down, \
+                patch.object(self.battle_task, "send_key") as send_key:
+            result = self.battle_task.run()
         self.assertFalse(result)
+        mouse_down.assert_not_called()
         send_key.assert_not_called()
 
-    def test_auto_dodge_is_foreground_uses_hwnd(self):
-        hwnd_window = Mock()
-        hwnd_window.is_foreground.return_value = True
-        with patch.object(self.dodge_task.executor, 'paused', False), \
-                patch.object(AutoDodgeTask, "hwnd", new_callable=PropertyMock, return_value=hwnd_window):
-            self.assertTrue(self.dodge_task._is_foreground())
-        hwnd_window.is_foreground.assert_called_once_with()
-
-        hwnd_window.is_foreground.return_value = False
-        with patch.object(AutoDodgeTask, "hwnd", new_callable=PropertyMock, return_value=hwnd_window):
-            self.assertFalse(self.dodge_task._is_foreground())
-
-        with patch.object(AutoDodgeTask, "hwnd", new_callable=PropertyMock, return_value=None):
-            self.assertFalse(self.dodge_task._is_foreground())
-
-        hwnd_window.is_foreground.side_effect = RuntimeError("window was destroyed")
-        with patch.object(AutoDodgeTask, "hwnd", new_callable=PropertyMock, return_value=hwnd_window):
-            self.assertFalse(self.dodge_task._is_foreground())
+    def test_prompt_settings_off_leave_the_prompt_to_the_player(self):
+        task = self.battle_task
+        for setting, image in (("Auto Resolve", RESOLVE_IMAGE), ("Auto Dodge", DODGE_IMAGE)):
+            with self.subTest(setting=setting):
+                task.config.reset_to_default()
+                task.config[setting] = False
+                self.set_image(image)
+                with patch.object(task, "_is_foreground", return_value=True), \
+                        patch("src.tasks.AutoBattleTask.find_combat_hud", return_value=None), \
+                        patch.object(task, "mouse_down") as mouse_down, \
+                        patch.object(task, "send_key") as send_key:
+                    self.assertFalse(task.run())
+                mouse_down.assert_not_called()
+                send_key.assert_not_called()
 
     # ---- AutoBattleTask: configurable target lock and HUD-driven hold ----
 
     def test_auto_battle_settings_defaults_and_removed_movement_options(self):
         task = self.battle_task
         self.assertIsInstance(task, TriggerTask)
-        self.assertEqual(task.trigger_branch, "Combat Assist")
+        self.assertFalse(hasattr(task, "trigger_branch"))
         self.assertTrue(task.config.get("_enabled"))
         expected = {
             "Auto Lock": True,
@@ -523,30 +460,55 @@ class TestOkSpaTasks(TaskTestCase):
             self.assertEqual(task.info_get("State"), "Attacking")
         self.send_lock_click.assert_not_called()
 
-    def test_auto_battle_holds_on_real_combat_frames_without_a_lock_reticle(self):
+    def test_auto_battle_holds_on_a_real_combat_frame_without_prompts_or_reticle(self):
         task = self.battle_task
-        for name in (
-            "combat_16x9_locked_a.png", "combat_16x9_locked_b.png",
-            "combat_16x9_resolve_a.png", "combat_16x9_dodge_a.png",
-            "combat_16x9_dodge_b.png", "combat_16x9_pending_resolve.png",
-            "combat_16x9_compact_legend.png",
-        ):
+        task._holding_attack = False
+        frame = cv2.imread(os.path.join(IMAGE_DIR, "combat_16x9_compact_legend.png"), cv2.IMREAD_COLOR)
+        self.assertIsNotNone(frame)
+        with patch.object(task, "_is_foreground", return_value=True), \
+                patch.object(AutoBattleTask, "frame", new_callable=PropertyMock,
+                             return_value=frame), \
+                patch.object(task, "click") as click, \
+                patch.object(task, "mouse_down") as mouse_down, \
+                patch.object(task, "mouse_up") as mouse_up, \
+                patch.object(task, "send_key") as send_key:
+            self.assertTrue(task.run())
+            click.assert_not_called()
+            mouse_down.assert_called_once_with(key="left")
+            mouse_up.assert_not_called()
+            send_key.assert_not_called()
+            self.assertTrue(task._holding_attack)
+            self.assertEqual(task.info_get("State"), "Attacking")
+
+    def test_merged_task_answers_prompts_on_real_combat_frames(self):
+        task = self.battle_task
+        cases = (
+            ("combat_16x9_locked_a.png", "space", 0.045, "化解"),
+            ("combat_16x9_locked_b.png", "space", 0.045, "化解"),
+            ("combat_16x9_resolve_a.png", "space", 0.045, "化解"),
+            ("combat_16x9_pending_resolve.png", "space", 0.045, "化解"),
+            ("combat_16x9_dodge_a.png", "shift", 0.05, "闪避"),
+            ("combat_16x9_dodge_b.png", "shift", 0.05, "闪避"),
+        )
+        for name, key, hold, label in cases:
             with self.subTest(name=name):
                 task._holding_attack = False
+                task._last_click_at = 0.0
+                task._last_press_at = 0.0
                 frame = cv2.imread(os.path.join(IMAGE_DIR, name), cv2.IMREAD_COLOR)
                 self.assertIsNotNone(frame)
                 with patch.object(task, "_is_foreground", return_value=True), \
                         patch.object(AutoBattleTask, "frame", new_callable=PropertyMock,
                                      return_value=frame), \
-                        patch.object(task, "click") as click, \
                         patch.object(task, "mouse_down") as mouse_down, \
-                        patch.object(task, "mouse_up") as mouse_up:
+                        patch.object(task, "mouse_up") as mouse_up, \
+                        patch.object(task, "send_key") as send_key:
                     self.assertTrue(task.run())
-                    click.assert_not_called()
-                    mouse_down.assert_called_once_with(key="left")
+                    mouse_down.assert_not_called()
                     mouse_up.assert_not_called()
-                    self.assertTrue(task._holding_attack)
-                    self.assertEqual(task.info_get("State"), "Attacking")
+                    send_key.assert_called_once_with(key, down_time=hold, after_sleep=0.05)
+                    self.assertEqual(task.info_get("Last Prompt"), label)
+                self.assertFalse(task._holding_attack)
 
     def test_auto_battle_locks_a_new_target_before_holding_left(self):
         task = self.battle_task
@@ -887,64 +849,48 @@ class TestOkSpaTasks(TaskTestCase):
 
     # ---- Prompt responses release the held attack, act, then resume it ----
 
-    def test_auto_resolve_chains_held_left_attack_after_space_press(self):
-        self.set_image(RESOLVE_IMAGE)
-        self.battle_task._holding_attack = True
+    def _events_for_prompt_with_held_attack(self, image, expected_key, expected_hold):
+        self.set_image(image)
+        task = self.battle_task
+        task._holding_attack = True
         events = []
-        with patch.object(self.auto_task, "_is_foreground", return_value=True), \
-                patch.object(self.battle_task, "_is_foreground", return_value=True), \
-                patch.object(self.battle_task, "mouse_up",
+        with patch.object(task, "_is_foreground", return_value=True), \
+                patch.object(task, "mouse_up",
                              side_effect=lambda **kwargs: events.append(("up", kwargs))), \
-                patch.object(self.battle_task, "mouse_down",
+                patch.object(task, "mouse_down",
                              side_effect=lambda **kwargs: events.append(("down", kwargs))), \
-                patch.object(self.auto_task, "send_key",
+                patch.object(task, "send_key",
                              side_effect=lambda *args, **kwargs: events.append(
                                  ("send_key", args, kwargs))):
-            self.assertTrue(self.auto_task.run())
+            self.assertTrue(task.run())
+        self.assertTrue(task._holding_attack)
         self.assertEqual(events, [
             ("up", {"key": "left"}),
-            ("send_key", ("space",),
-             {"down_time": 0.045, "after_sleep": 0.05}),
+            ("send_key", (expected_key,),
+             {"down_time": expected_hold, "after_sleep": 0.05}),
             ("down", {"key": "left"}),
         ])
-        self.assertTrue(self.battle_task._holding_attack)
+
+    def test_auto_resolve_chains_held_left_attack_after_space_press(self):
+        self._events_for_prompt_with_held_attack(RESOLVE_IMAGE, "space", 0.045)
 
     def test_auto_dodge_chains_held_left_attack_after_key_press(self):
-        self.set_image(DODGE_IMAGE)
-        self.battle_task._holding_attack = True
-        events = []
-        with patch.object(self.dodge_task, "_is_foreground", return_value=True), \
-                patch.object(self.battle_task, "_is_foreground", return_value=True), \
-                patch.object(self.battle_task, "mouse_up",
-                             side_effect=lambda **kwargs: events.append(("up", kwargs))), \
-                patch.object(self.battle_task, "mouse_down",
-                             side_effect=lambda **kwargs: events.append(("down", kwargs))), \
-                patch.object(self.dodge_task, "send_key",
-                             side_effect=lambda *args, **kwargs: events.append(
-                                 ("send_key", args, kwargs))):
-            self.assertTrue(self.dodge_task.run())
-        self.assertEqual(events, [
-            ("up", {"key": "left"}),
-            ("send_key", ("shift",),
-             {"down_time": 0.05, "after_sleep": 0.05}),
-            ("down", {"key": "left"}),
-        ])
-        self.assertTrue(self.battle_task._holding_attack)
+        self._events_for_prompt_with_held_attack(DODGE_IMAGE, "shift", 0.05)
 
-    def test_combat_tasks_read_a_fresh_frame_for_each_decision(self):
+    def test_combat_task_reads_a_fresh_frame_for_each_decision(self):
         sentinel = np.zeros((1440, 2304, 3), dtype=np.uint8)
-        for task in (self.battle_task, self.dodge_task, self.auto_task):
-            with self.subTest(task=type(task).__name__), \
-                    patch.object(task.executor, "next_frame", return_value=sentinel) as next_frame:
-                self.assertIs(task.frame, sentinel)
-                next_frame.assert_called_once_with(time_out=task.decision_frame_timeout)
-        self.assertGreater(self.battle_task.decision_frame_timeout, 0)
-        self.assertLessEqual(self.battle_task.decision_frame_timeout, 2)
+        task = self.battle_task
+        with patch.object(task.executor, "next_frame", return_value=sentinel) as next_frame:
+            self.assertIs(task.frame, sentinel)
+            next_frame.assert_called_once_with(time_out=task.decision_frame_timeout)
+        self.assertGreater(task.decision_frame_timeout, 0)
+        self.assertLessEqual(task.decision_frame_timeout, 2)
 
     def test_prompt_resume_uses_a_frame_captured_after_the_action(self):
         from ok.test import ok
         self.set_image(DODGE_IMAGE)
-        self.battle_task._holding_attack = True
+        task = self.battle_task
+        task._holding_attack = True
         seen_frames = []
 
         def dodge_action(*args, **kwargs):
@@ -956,52 +902,53 @@ class TestOkSpaTasks(TaskTestCase):
             seen_frames.append(frame)
             return None
 
-        with patch.object(self.dodge_task, "_is_foreground", return_value=True), \
-                patch.object(self.battle_task, "_is_foreground", return_value=True), \
-                patch.object(self.battle_task, "mouse_up"), \
-                patch.object(self.battle_task, "mouse_down") as mouse_down, \
-                patch.object(self.dodge_task, "send_key", side_effect=dodge_action), \
+        with patch.object(task, "_is_foreground", return_value=True), \
+                patch.object(task, "mouse_up"), \
+                patch.object(task, "mouse_down") as mouse_down, \
+                patch.object(task, "send_key", side_effect=dodge_action), \
                 patch("src.tasks.AutoBattleTask.find_combat_hud", side_effect=no_hud):
-            self.assertTrue(self.dodge_task.run())
+            self.assertTrue(task.run())
         mouse_down.assert_not_called()
-        self.assertFalse(self.battle_task._holding_attack)
+        self.assertFalse(task._holding_attack)
         self.assertEqual(len(seen_frames), 1)
         expected = ok.task_executor.next_frame(time_out=1.0)
         self.assertTrue(np.array_equal(seen_frames[0], expected))
 
     def test_prompt_action_restores_attack_even_when_action_raises(self):
         self.set_image(RESOLVE_IMAGE)
-        self.battle_task._holding_attack = True
-        with patch.object(self.auto_task, "_is_foreground", return_value=True), \
-                patch.object(self.battle_task, "_is_foreground", return_value=True), \
-                patch.object(self.battle_task, "mouse_up"), \
-                patch.object(self.battle_task, "mouse_down") as mouse_down, \
-                patch.object(self.auto_task, "send_key",
-                             side_effect=RuntimeError("input failed")):
-            with self.assertRaises(RuntimeError):
-                self.auto_task.run()
-        mouse_down.assert_called_once_with(key="left")
-        self.assertTrue(self.battle_task._holding_attack)
-
-    def test_prompt_resume_holds_while_hud_is_visible_then_releases_without_it(self):
-        self.set_image(RESOLVE_IMAGE)
         task = self.battle_task
         task._holding_attack = True
-        frame = np.zeros((1440, 2304, 3), dtype=np.uint8)
+        with patch.object(task, "_is_foreground", return_value=True), \
+                patch.object(task, "mouse_up"), \
+                patch.object(task, "mouse_down") as mouse_down, \
+                patch.object(task, "send_key",
+                             side_effect=RuntimeError("input failed")):
+            with self.assertRaises(RuntimeError):
+                task.run()
+        mouse_down.assert_called_once_with(key="left")
+        self.assertTrue(task._holding_attack)
+
+    def test_prompt_resume_holds_while_hud_is_visible_then_releases_without_it(self):
+        task = self.battle_task
+        resolve_frame = cv2.imread(RESOLVE_IMAGE, cv2.IMREAD_COLOR)
+        self.assertIsNotNone(resolve_frame)
+        zero = np.zeros((1440, 2304, 3), dtype=np.uint8)
+        task._holding_attack = True
         hud = SimpleNamespace(confidence=0.94)
         clock = [200.0]
-        with patch.object(self.auto_task, "_is_foreground", return_value=True), \
-                patch.object(task, "_is_foreground", return_value=True), \
+        with patch.object(task, "_is_foreground", return_value=True), \
                 patch.object(AutoBattleTask, "frame", new_callable=PropertyMock,
-                             return_value=frame), \
+                             side_effect=[resolve_frame, zero, zero, zero]), \
                 patch("src.tasks.AutoBattleTask.find_combat_hud",
                       side_effect=[hud, hud, None]) as find_hud, \
                 patch("src.tasks.AutoBattleTask.time.monotonic",
                       side_effect=lambda: clock[0]), \
                 patch.object(task, "mouse_up") as mouse_up, \
                 patch.object(task, "mouse_down") as mouse_down, \
-                patch.object(self.auto_task, "send_key") as send_key:
-            self.assertTrue(self.auto_task.run())
+                patch.object(task, "send_key") as send_key:
+            # Tick 1: the resolve prompt interrupts the hold, Space is pressed,
+            # and the fresh post-action frame (with HUD) resumes the hold.
+            self.assertTrue(task.run())
             send_key.assert_called_once_with("space", down_time=0.045, after_sleep=0.05)
             mouse_up.assert_called_once_with(key="left")
             mouse_down.assert_called_once_with(key="left")
@@ -1026,28 +973,65 @@ class TestOkSpaTasks(TaskTestCase):
             self.assertEqual(task.info_get("State"), "Waiting for Combat HUD")
 
     def test_prompt_frame_does_not_cross_trigger_the_other_response(self):
+        task = self.battle_task
         self.set_image(RESOLVE_IMAGE)
-        with patch.object(self.auto_task, "_is_foreground", return_value=True), \
-                patch.object(self.dodge_task, "_is_foreground", return_value=True), \
-                patch.object(self.auto_task, "send_key") as resolve_key, \
-                patch.object(self.dodge_task, "send_key") as dodge_key:
-            self.assertTrue(self.auto_task.run())
-            self.assertFalse(self.dodge_task.run())
-        resolve_key.assert_called_once_with("space", down_time=0.045, after_sleep=0.05)
-        dodge_key.assert_not_called()
+        before = time.monotonic()
+        with patch.object(task, "_is_foreground", return_value=True), \
+                patch.object(task, "send_key") as send_key:
+            self.assertTrue(task.run())
+        send_key.assert_called_once_with("space", down_time=0.045, after_sleep=0.05)
+        self.assertEqual(task.info_get("Last Prompt"), "化解")
+        clicked_at = task._last_click_at
+        self.assertGreaterEqual(clicked_at, before)
+        self.assertEqual(task._last_press_at, 0.0)
 
-        self.dodge_task._last_press_at = 0.0
+        # While resolve is still cooling down, a dodge prompt in the same task
+        # is still answered normally instead of being starved by the cooldown.
         self.set_image(DODGE_IMAGE)
-        with patch.object(self.auto_task, "_is_foreground", return_value=True), \
-                patch.object(self.dodge_task, "_is_foreground", return_value=True), \
-                patch.object(self.auto_task, "send_key") as resolve_key, \
-                patch.object(self.dodge_task, "send_key") as dodge_key:
-            self.assertTrue(self.dodge_task.run())
-            self.assertFalse(self.auto_task.run())
-        resolve_key.assert_not_called()
-        dodge_key.assert_called_once()
-        self.assertEqual(dodge_key.call_args.args, ("shift",))
+        with patch.object(task, "_is_foreground", return_value=True), \
+                patch.object(task, "send_key") as send_key:
+            self.assertTrue(task.run())
+        send_key.assert_called_once_with("shift", down_time=0.05, after_sleep=0.05)
+        self.assertEqual(task.info_get("Last Prompt"), "闪避")
+        self.assertEqual(task._last_click_at, clicked_at)
+        self.assertGreater(task._last_press_at, 0.0)
 
+    def test_first_ready_prompt_wins_when_both_icons_are_visible(self):
+        task = self.battle_task
+        frame = np.zeros((1440, 2304, 3), dtype=np.uint8)
+        match = SimpleNamespace(x=100, y=100, width=40, height=40, confidence=0.98)
+        clock = [100.0]
+        with patch.object(task, "_is_foreground", return_value=True), \
+                patch.object(AutoBattleTask, "frame", new_callable=PropertyMock,
+                             return_value=frame), \
+                patch("src.tasks.AutoBattleTask.time.monotonic",
+                      side_effect=lambda: clock[0]), \
+                patch("src.tasks.AutoBattleTask.find_resolve_prompt",
+                      return_value=match) as find_resolve, \
+                patch("src.tasks.AutoBattleTask.find_dodge_prompt",
+                      return_value=match) as find_dodge, \
+                patch("src.tasks.AutoBattleTask.find_combat_hud") as find_hud, \
+                patch.object(task, "mouse_down"), \
+                patch.object(task, "mouse_up"):
+            with patch.object(task, "send_key") as send_key:
+                self.assertTrue(task.run())
+            send_key.assert_called_once_with("space", down_time=0.045, after_sleep=0.05)
+            self.assertEqual(task.info_get("Last Prompt"), "化解")
+            find_resolve.assert_called_once()
+            find_dodge.assert_not_called()
+            find_hud.assert_not_called()
+
+            # Resolve is now cooling down: the dodge prompt is answered next
+            # on the same frame without re-pressing Space.
+            clock[0] = 100.1
+            with patch.object(task, "send_key") as second_send:
+                self.assertTrue(task.run())
+            second_send.assert_called_once_with("shift", down_time=0.05, after_sleep=0.05)
+            self.assertEqual(task.info_get("Last Prompt"), "闪避")
+            # Resolve is skipped inside its cooldown without even searching again.
+            self.assertEqual(find_resolve.call_count, 1)
+            self.assertEqual(find_dodge.call_count, 1)
+            find_hud.assert_not_called()
     # ---- A hold interrupted outside the task is noticed and re-established ----
 
     def _lost_events(self, diagnostic):

@@ -61,6 +61,7 @@ from src.frame_geometry import (
 from src.input_guard import is_background_interaction, is_foreground_interaction
 from src.held_inputs import register_pause_listener
 from src import keybindings
+from src.blocking_dialogs import detect_blocking_dialog
 from src.task_control import is_task_cancel, task_stopped
 from src.training_combat import (
     _WEEKLY_OBJECTIVE_SCORE,
@@ -1208,6 +1209,9 @@ class TrainingFlow:
         self.last_sample_reward = False
         self.last_sample_in_run = False
         self.entry_recovery = entry_recovery or self._shared_entry_recovery
+        # Bounded OCR attempts for overlays that precede the training list.
+        self._entry_popup_clicks = 0
+        self._next_entry_popup_check = 0.0
 
     @property
     def weekly(self):
@@ -1248,6 +1252,52 @@ class TrainingFlow:
         # ChildSession runs inside the child session; test doubles have no
         # executor interaction and keep this path as well.
         self.session.click(point[0] * 1280 / 1920, point[1] * 720 / 1080)
+
+    def _read_blocking_dialog(self, frame):
+        """Return a verified blocking dialog prompt, or None when OCR is unavailable."""
+        if not callable(getattr(self.task, "ocr", None)):
+            return None
+        try:
+            return detect_blocking_dialog(self.task, frame)
+        except Exception as error:
+            if is_task_cancel(error):
+                raise
+            return None
+
+    def _log_blocking_dialog(self, prompt, *, in_battle=False):
+        labels = {
+            "login_reward": "登录奖励弹窗",
+            "mode_switch": "模式切换确认框",
+        }
+        where = "历练战斗" if in_battle else "历练入口"
+        try:
+            self.task.log_info(
+                f"{where}：检测到{labels.get(prompt.kind, prompt.kind)}，点击「{prompt.label}」"
+            )
+        except Exception:
+            pass
+
+    def _handle_entry_popup(self):
+        """Click a verified overlay blocking training entry, at most twice."""
+        if getattr(self, "_entry_popup_clicks", 0) >= 2:
+            return False
+        # Without OCR there is nothing to verify; don't capture an extra frame
+        # on every wait for lightweight task doubles or OCR-free callers.
+        if not callable(getattr(self.task, "ocr", None)):
+            return False
+        now = self.clock()
+        if now < getattr(self, "_next_entry_popup_check", 0.0):
+            return False
+        self._next_entry_popup_check = now + 0.45
+        prompt = self._read_blocking_dialog(self._capture())
+        if prompt is None:
+            return False
+        self._click((round(prompt.x * 1920), round(prompt.y * 1080)))
+        self._entry_popup_clicks = getattr(self, "_entry_popup_clicks", 0) + 1
+        self._log_blocking_dialog(prompt)
+        self._sleep(.55)
+        self._next_entry_popup_check = self.clock() + 0.25
+        return True
 
     def _press(self, key):
         self.session.press(key)
@@ -1359,6 +1409,14 @@ class TrainingFlow:
         while self.clock() < deadline:
             self.guard()
             view = self.sample(reward)
+            if recover_entry and view.page == "unknown":
+                # A login-reward / mode-switch dialog is invisible to the
+                # training recogniser.  Verify it by OCR and press its safe
+                # button before falling back to the generic leave-page walk.
+                if self._handle_entry_popup():
+                    deadline = self.clock() + timeout
+                    last = None
+                    continue
             if recover_entry and not recovery_attempted and view.page == "unknown":
                 # The training recogniser does not know the estate or gift
                 # pages.  Ask the shared recovery once for those known
@@ -1525,6 +1583,8 @@ class TrainingFlow:
         panel_pages = {"prep", "scroll", "list"}
         if follow:
             panel_pages |= {"goal", "goal_tab"}
+        self._entry_popup_clicks = 0
+        self._next_entry_popup_check = 0.0
         view = self.wait(
             {"world", "menu", "roam", "travel", "gate_walk", "open_prompt",
              "difficulty", "enter", "battle"} | panel_pages, 8,
@@ -1903,6 +1963,8 @@ class TrainingFlow:
         )
         unregister_pause = register_pause_listener(self.task, hold.release)
         last_action = None
+        dialog_clicks = 0
+        next_dialog_check = 0.0
         try:
             with combat_input.exclusive_input(self.task):
                 while self.clock() < deadline:
@@ -1915,9 +1977,33 @@ class TrainingFlow:
                                      "battle_done"):
                         hold.release()
                         return view
-                    action = self._combat_action(
+                    action, proven = self._combat_action(
                         frame, hit, view, hold, policy, interaction
                     )
+                    if not proven:
+                        now = self.clock()
+                        if now >= next_dialog_check:
+                            # The mode-switch dialog replaces the whole HUD, so
+                            # combat_state() has failed closed.  Check the frame
+                            # for its own wording/buttons and cancel it, keeping
+                            # the simplified-mode HUD this flow was built for.
+                            prompt = self._read_blocking_dialog(frame)
+                            next_dialog_check = now + .25
+                            if prompt is not None:
+                                if dialog_clicks >= 2:
+                                    dialog_name = {
+                                        "mode_switch": "「模式切换」确认框",
+                                        "login_reward": "登录奖励弹窗",
+                                    }.get(prompt.kind, prompt.kind)
+                                    raise RuntimeError(
+                                        f"历练战斗被{dialog_name}遮挡，点击「{prompt.label}」后仍未关闭；"
+                                        "已释放攻击输入"
+                                    )
+                                self._click((round(prompt.x * 1920),
+                                             round(prompt.y * 1080)))
+                                dialog_clicks += 1
+                                self._log_blocking_dialog(prompt, in_battle=True)
+                                next_dialog_check = self.clock() + .5
                     if action != last_action and action is not None:
                         self._log_combat_action(action)
                         last_action = action
@@ -1974,7 +2060,7 @@ class TrainingFlow:
                     self._hold_key(keybindings.key_for("ultimate"), .05)
                 elif action == "skill":
                     self._hold_key(keybindings.key_for("skill"), .05)
-        return action
+        return action, state is not None
 
     def _log_combat_action(self, action):
         labels = {

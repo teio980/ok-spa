@@ -775,8 +775,8 @@ msgstr "自动推进剧情"
 
 msgid ""
 "Automatically advances story dialogue by sending the advance key (Space by "
-"default). Turn on 'Skip Story' to use story Skip buttons and "
-"confirmations instead. Only acts while the game window is foreground."
+"default). Turn on 'Skip Story' to use story Skip buttons and confirmations "
+"instead. Only acts while the game window is foreground."
 msgstr "通过发送推进键（默认空格键）自动推进剧情对话。开启“跳过剧情”后改为识别并点击跳过按钮及确认按钮。仅在游戏窗口处于前台时生效。"
 
 msgid ""
@@ -2483,3 +2483,127 @@ msgstr ""
 
 msgid "Team must be Recommended 1, Recommended 2, Recommended 3, or Manual."
 msgstr "队伍必须是「推荐队伍 1」「推荐队伍 2」「推荐队伍 3」或「手动编队」。"
+
+msgid ""
+"For in-game simplified combat with offensive assistance enabled: when the "
+"combat HUD appears, press the configured lock button once (middle by "
+"default), then hold the left button for combos. Turn Auto Lock off to lock "
+"targets manually. An already locked target is left alone. Keep the hold "
+"through brief HUD gaps in combat effects, and release it when combat cannot "
+"be confirmed. While the task is enabled, Auto Resolve presses Space when the"
+" 化解 prompt appears and Auto Dodge presses the configured dodge key when the "
+"闪避 prompt appears, chaining the held attack back afterwards. Turn either "
+"option off to answer that prompt yourself."
+msgstr ""
+"适用于开启进攻辅助的游戏简化战斗：出现战斗界面后，按一次配置的锁定键（默认中键），再按住左键连击。关闭「自动锁定」可手动锁定目标；已锁定的目标不会重复锁定。战斗特效导致界面短暂消失时保持按住，无法确认战斗时松开。任务启用期间，「自动化解」在出现「化解」提示时按空格，「自动闪避」在出现「闪避」提示时按配置的闪避键，随后从新画面恢复按住攻击。可分别关闭这两项，由你自己处理对应提示。"
+
+msgid "Resolve Left"
+msgstr "化解识别区域左边界"
+
+msgid "Resolve Top"
+msgstr "化解识别区域上边界"
+
+msgid "Resolve Right"
+msgstr "化解识别区域右边界"
+
+msgid "Resolve Bottom"
+msgstr "化解识别区域下边界"
+
+msgid "Resolve Match Threshold"
+msgstr "化解提示识别阈值"
+
+msgid "Resolve Cooldown (s)"
+msgstr "化解响应冷却（秒）"
+
+msgid "Dodge Key Hold (s)"
+msgstr "闪避按住时长（秒）"
+
+msgid "Dodge Left"
+msgstr "闪避识别区域左边界"
+
+msgid "Dodge Top"
+msgstr "闪避识别区域上边界"
+
+msgid "Dodge Right"
+msgstr "闪避识别区域右边界"
+
+msgid "Dodge Bottom"
+msgstr "闪避识别区域下边界"
+
+msgid "Dodge Match Threshold"
+msgstr "闪避提示识别阈值"
+
+msgid "Dodge Cooldown (s)"
+msgstr "闪避响应冷却（秒）"
+
+msgid ""
+"Automatically press Space when the 化解 prompt icon appears. Off: answer that "
+"prompt yourself."
+msgstr "出现「化解」提示图标时自动按空格化解；关闭后由你自己处理该提示。"
+
+msgid ""
+"Relative X (0-1) of the resolve prompt search region's top-left corner."
+msgstr "化解提示搜索区域左上角的相对横向位置 X（0–1）。"
+
+msgid ""
+"Relative Y (0-1) of the resolve prompt search region's top-left corner."
+msgstr "化解提示搜索区域左上角的相对纵向位置 Y（0–1）。"
+
+msgid ""
+"Relative X (0-1) of the resolve prompt search region's bottom-right corner."
+msgstr "化解提示搜索区域右下角的相对横向位置 X（0–1）。"
+
+msgid ""
+"Relative Y (0-1) of the resolve prompt search region's bottom-right corner."
+msgstr "化解提示搜索区域右下角的相对纵向位置 Y（0–1）。"
+
+msgid ""
+"Minimum icon match score for the resolve prompt (0.30-0.99; default 0.60)."
+msgstr "识别化解提示图标所需的最低图标匹配分数（0.30–0.99；默认 0.60）。"
+
+msgid ""
+"Minimum seconds between two automatic Space presses that answer a resolve "
+"prompt (0-10; default 0.8)."
+msgstr "两次自动按空格化解提示之间的最短间隔秒数（0–10；默认 0.8）。"
+
+msgid ""
+"Automatically press Dodge Key when the Shift + 闪避 prompt icon appears. Off: "
+"answer that prompt yourself."
+msgstr "出现「Shift + 闪避」提示图标时自动按闪避键；关闭后由你自己处理该提示。"
+
+msgid "How long to hold the dodge key down, in seconds (0-1; default 0.05)."
+msgstr "每次按下闪避键后保持按住的时长（秒，0–1；默认 0.05）。"
+
+msgid "Relative X (0-1) of the dodge prompt search region's top-left corner."
+msgstr "闪避提示搜索区域左上角的相对横向位置 X（0–1）。"
+
+msgid "Relative Y (0-1) of the dodge prompt search region's top-left corner."
+msgstr "闪避提示搜索区域左上角的相对纵向位置 Y（0–1）。"
+
+msgid ""
+"Relative X (0-1) of the dodge prompt search region's bottom-right corner."
+msgstr "闪避提示搜索区域右下角的相对横向位置 X（0–1）。"
+
+msgid ""
+"Relative Y (0-1) of the dodge prompt search region's bottom-right corner."
+msgstr "闪避提示搜索区域右下角的相对纵向位置 Y（0–1）。"
+
+msgid ""
+"Minimum icon match score for the dodge prompt (0.30-0.99; default 0.60)."
+msgstr "识别闪避提示图标所需的最低图标匹配分数（0.30–0.99；默认 0.60）。"
+
+msgid ""
+"Minimum seconds between two automatic dodge-key presses (0-10; default 0.8)."
+msgstr "两次自动按下闪避键之间的最短间隔秒数（0–10；默认 0.8）。"
+
+#: src/tasks/AutoBattleTask.py:97
+msgid ""
+"For in-game simplified combat with offensive assistance enabled: when the "
+"combat HUD appears, press the lock button once (middle by default), then "
+"hold the left button for combos. An already locked target is left alone. "
+"Keep the hold through brief HUD gaps in combat effects, and release it when "
+"combat cannot be confirmed. While the task is enabled, it answers the 化解 "
+"prompt with Space and the 闪避 prompt with the dodge key, chaining the held "
+"attack back afterwards."
+msgstr ""
+"配合游戏内简化战斗并开启进攻辅助：出现战斗界面后，按一次锁定键（默认中键），再按住鼠标左键完成连击。已经锁定的目标不会重复锁定。战斗特效导致界面短暂消失时保持按住，无法确认战斗状态时松开。任务启用期间，出现「化解」提示时按空格，出现「闪避」提示时按闪避键，随后从新画面恢复按住攻击。"

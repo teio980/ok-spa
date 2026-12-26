@@ -16,6 +16,7 @@ from src.qte import (
     pressed_user_keys,
 )
 from src.runtime_clock import active_monotonic
+from src.task_icons import task_icon
 from src.tasks.GameTriggerTask import GameTriggerTask
 from src.tasks.foreground import ForegroundGuard
 from src.tasks.fresh_frame import FreshFrameMixin
@@ -37,6 +38,7 @@ class AutoQteAssistTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.icon = task_icon("qte")
         self.name = "Auto Disc QTE"
         self.description = (
             "Only reacts to a central disc prompt showing an F keycap. Holds F "

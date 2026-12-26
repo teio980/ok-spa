@@ -9,6 +9,7 @@ from src.map_travel import (
     MapTravelTracker,
 )
 from src.runtime_clock import active_monotonic
+from src.task_icons import task_icon
 from src.tasks.GameTriggerTask import GameTriggerTask
 from src.tasks.foreground import ForegroundGuard
 from src.tasks.fresh_frame import FreshFrameMixin
@@ -22,6 +23,7 @@ class AutoMapTravelTask(FreshFrameMixin, ForegroundGuard, GameTriggerTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.icon = task_icon("travel")
         self.name = "Auto Map Fast Travel"
         self.description = (
             "When you open a place on the map, clicks 'Fast Travel', or follows "

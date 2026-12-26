@@ -23,9 +23,13 @@ TASK_ICON_KEYS = {
     "AutoSkipStoryTask": "story",
     "AutoCollectCluesTask": "clues",
     "AutoBattleTask": "battle",
-    "AutoResolveTask": "resolve",
-    "AutoDodgeTask": "dodge",
     "AutoRedeemCodeTask": "redeem",
+    "AutoTrainingTask": "training",
+    "DailyAssistanceTask": "assist",
+    "TaskProfileTask": "profile",
+    "AutoBountyTask": "bounty",
+    "AutoMapTravelTask": "travel",
+    "AutoQteAssistTask": "qte",
 }
 
 

@@ -12,11 +12,9 @@ from src.tasks.AutoCardGameTask import AutoCardGameTask
 from src.tasks.AutoCoffeeTask import AutoCoffeeTask
 from src.tasks.AutoCollectCluesTask import AutoCollectCluesTask
 from src.tasks.AutoDailyTask import AutoDailyTask
-from src.tasks.AutoDodgeTask import AutoDodgeTask
 from src.tasks.AutoEstateTask import AutoEstateTask
 from src.tasks.AutoLoginTask import AutoLoginTask
 from src.tasks.AutoRedeemCodeTask import AutoRedeemCodeTask
-from src.tasks.AutoResolveTask import AutoResolveTask
 from src.tasks.AutoSkipStoryTask import AutoSkipStoryTask
 from src.tasks.AutoTrainingTask import AutoTrainingTask
 from src.tasks.TaskProfileTask import TaskProfileTask
@@ -30,11 +28,9 @@ TASKS = (
     AutoCoffeeTask,
     AutoCollectCluesTask,
     AutoDailyTask,
-    AutoDodgeTask,
     AutoEstateTask,
     AutoLoginTask,
     AutoRedeemCodeTask,
-    AutoResolveTask,
     AutoSkipStoryTask,
     AutoTrainingTask,
     TaskProfileTask,
@@ -255,10 +251,11 @@ class TestTaskUiI18n(unittest.TestCase):
              "战斗界面阈值必须是 0.30 到 0.99 之间的数字。"),
             (AutoBattleTask, "Lock Button", "bad",
              "锁定按键必须是鼠标左键、中键或右键。"),
-            (AutoDodgeTask, "Left", 0.8, "左边界必须小于右边界。"),
-            (AutoDodgeTask, "Press Cooldown (s)", -1,
-             "触发冷却必须在 0 到 10 秒之间。"),
-            (AutoDodgeTask, "Dodge Key", "not a supported key",
+            (AutoBattleTask, "Resolve Left", 0.8,
+             "化解识别区域左边界必须小于化解识别区域右边界。"),
+            (AutoBattleTask, "Dodge Cooldown (s)", -1,
+             "闪避响应冷却必须在 0 到 10 秒之间。"),
+            (AutoBattleTask, "Dodge Key", "not a supported key",
              "闪避按键必须是单个字符或受支持的按键名（例如 shift）。"),
             (AutoSkipStoryTask, "Skip Story", 1, "跳过剧情必须是 true 或 false。"),
             (AutoEstateTask, "Step Timeout (s)", 1,

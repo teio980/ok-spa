@@ -22,6 +22,7 @@ from src.task_control import task_is_disabled
 from src.task_failure_diagnostics import _recently_captured_by_task
 from src.training import training_report_text
 from src import training_options, training_queue
+from src.task_icons import task_icon
 from src.tasks.AutoDailyTask import AutoDailyTask
 
 
@@ -37,6 +38,7 @@ class AutoTrainingTask(AutoDailyTask):
         # its visible entry. This standalone task is the manual Auto Training
         # entry and must remain visible in the task list.
         self.visible = True
+        self.icon = task_icon("training")
         self.name = "Auto Training"
         self.description = (
             "Automatically select and clear a training dungeon and claim its rewards. Pick a "

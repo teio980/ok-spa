@@ -30,6 +30,7 @@ from dataclasses import dataclass, field
 import time
 
 from src import keybindings
+from src.blocking_dialogs import detect_blocking_dialog
 from src.click_timing import (
     CLICK_AFTER_SLEEP as REWARD_CLICK_AFTER_SLEEP,
     CLICK_HOLD_SECONDS as REWARD_CLICK_HOLD_SECONDS,
@@ -291,6 +292,30 @@ class DailyRewardsRunner:
         self._check()
         self.session.click(int(x), int(y))
 
+    def _dismiss_blocking_dialog(self, image):
+        """Dismiss a verified login-reward / mode-switch dialog, once per frame.
+
+        These are navigation overlays rather than reward claims, so they do not
+        touch the pending-charge ledger.  Only a frame whose OCR contains the
+        dialog's own anchors is acted on; anything else returns ``None``.
+        """
+        task = getattr(self.session, "task", None)
+        try:
+            prompt = detect_blocking_dialog(task, image)
+        except Exception as exc:
+            if _is_stopped_error(exc, self.session):
+                raise
+            return None
+        if prompt is None:
+            return None
+        self._check()
+        self._click(prompt.x * WIDTH, prompt.y * HEIGHT)
+        self._note(
+            f"Daily rewards · dismissed {prompt.kind} dialog by clicking 「{prompt.label}」."
+        )
+        self._wait(.45)
+        return prompt
+
     def _claim_kind(self, section):
         return self.CLAIM_KINDS.get(section, "daily_" + section)
 
@@ -456,6 +481,10 @@ class DailyRewardsRunner:
                 self._wait(.35)
                 settled = 0
                 continue
+            if not state and not self.reader.is_menu(g):
+                if self._dismiss_blocking_dialog(image) is not None:
+                    settled = 0
+                    continue
             if not clicked_home and self.reader.tpl.visible(g, "home"):
                 self._click(1182, 41)
                 self._wait(.7)
@@ -612,6 +641,8 @@ class DailyRewardsRunner:
             if self.reader.scene(image) == "got":
                 self._dismiss_got()
                 continue
+            if self._dismiss_blocking_dialog(image) is not None:
+                continue
             self._press(keybindings.key_for("back"))
             self._wait(.55)
         raise RewardsError("The game menu did not show the target entry.", code="menu")
@@ -630,6 +661,9 @@ class DailyRewardsRunner:
             if state == "got":
                 self._dismiss_got()
                 continue
+            if not state and not self.reader.is_menu(gray(image)):
+                if self._dismiss_blocking_dialog(image) is not None:
+                    continue
             if state in (*PASS, "pass_up", "plan") or self.reader.is_menu(gray(image)):
                 self._press(keybindings.key_for("back"))
                 self._wait(.55)

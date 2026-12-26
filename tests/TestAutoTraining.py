@@ -1216,6 +1216,9 @@ class _FlowSession:
         self.keys = []
         self.scrolls = []
 
+    def capture(self):
+        return np.zeros((1080, 1920, 3), dtype=np.uint8)
+
     def click(self, x, y):
         self.clicks.append((x, y))
 

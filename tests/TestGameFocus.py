@@ -8,10 +8,8 @@ from ok.device.interaction_methods import (
 
 from src import game_focus
 from src.tasks.AutoBattleTask import AutoBattleTask
-from src.tasks.AutoDodgeTask import AutoDodgeTask
 from src.tasks.AutoLoginTask import AutoLoginTask
 from src.tasks.AutoSkipStoryTask import AutoSkipStoryTask
-from src.tasks.AutoResolveTask import AutoResolveTask
 from src.tasks.GameTriggerTask import GameTriggerTask
 
 
@@ -172,10 +170,8 @@ class TestTriggerSwitchFocus(unittest.TestCase):
     def test_all_registered_triggers_use_non_focusing_base(self):
         for task_class in (
             AutoBattleTask,
-            AutoDodgeTask,
             AutoLoginTask,
             AutoSkipStoryTask,
-            AutoResolveTask,
         ):
             with self.subTest(task=task_class.__name__):
                 self.assertTrue(issubclass(task_class, GameTriggerTask))

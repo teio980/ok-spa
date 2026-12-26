@@ -711,18 +711,23 @@ def _prompt_search_image(canvas, bounds):
     return high_pass[y0 - top:y1 - top, x0 - left:x1 - left]
 
 
-def prompt_region_from_config(config):
+def prompt_region_from_config(config, prefix=""):
     """Return the configured prompt region, migrating the old wide default.
 
     Older task configs stored the full (0.2, 0.25, 0.8, 0.8) search area.  A
     default-only change does not update those saved values, so detect that
     exact tuple and save the tightened combat band back into the task config.
     User-customised regions other than the legacy default are left untouched.
+
+    ``prefix`` selects a namespaced set of bounds ("Resolve " / "Dodge ") for
+    tasks that host several prompt templates.  The default keeps the original
+    unprefixed keys for existing callers.
     """
+    keys = tuple(f"{prefix}{key}" for key in _PROMPT_REGION_KEYS)
     region = tuple(float(config.get(key, default))
-                   for key, default in zip(_PROMPT_REGION_KEYS, DEFAULT_PROMPT_REGION))
+                   for key, default in zip(keys, DEFAULT_PROMPT_REGION))
     if region == LEGACY_PROMPT_REGION:
-        for key, value in zip(_PROMPT_REGION_KEYS, DEFAULT_PROMPT_REGION):
+        for key, value in zip(keys, DEFAULT_PROMPT_REGION):
             config[key] = value
         return DEFAULT_PROMPT_REGION
     return region

@@ -87,11 +87,11 @@ class KeybindingsPage(CustomTab):
         intro = Label(
             _tr(
                 "修改内置自动化发送的键位。保存后，下一次按键就会使用新键位，无需重启。"
-                "自动闪避任务的 Dodge Key、自动战斗的 Lock Button 和兑换码输入仍由各自设置管理；"
+                "自动战斗任务中的 Dodge Key、Lock Button 和兑换码输入仍由各自设置管理；"
                 "F9 是 ok-script 的启动/停止热键，不能绑定。",
                 "Change the keys sent by built-in automation. A saved change applies to the next "
-                "key press without restarting. The Auto Dodge task's Dodge Key, Auto Battle's "
-                "Lock Button and redemption-code typing keep their own settings. F9 is reserved "
+                "key press without restarting. Auto Battle's dodge key, Lock Button and "
+                "redemption-code typing keep their own settings. F9 is reserved "
                 "for ok-script's Start/Stop hotkey and cannot be bound.",
             ),
             "secondary", self.content, word_wrap=True,

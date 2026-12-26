@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from ok.ui.qt.kit import Button, ComboBox, Label, NumberBox
+from ok.ui.qt.kit.switch import Switch
 from src.daily_training_panel import DailyTrainingOptions, _tr
 from src.hover_help import HelpCue
 
@@ -35,6 +36,7 @@ def _field(
     tip_zh: str = "",
     tip_en: str = "",
     options: tuple[tuple[object, str, str], ...] = (),
+    widget: str = "",
     minimum: float = 0,
     maximum: float = 1,
     step: float = 0.01,
@@ -48,6 +50,7 @@ def _field(
         "tip_zh": tip_zh,
         "tip_en": tip_en,
         "options": options,
+        "widget": widget,
         "minimum": minimum,
         "maximum": maximum,
         "step": step,
@@ -55,29 +58,41 @@ def _field(
     }
 
 
-def _region_fields(prompt_zh: str, prompt_en: str) -> tuple[dict, ...]:
-    """Return four independently explained bounds for one prompt template."""
+def _region_fields(
+    prompt_zh: str,
+    prompt_en: str,
+    *,
+    key_prefix: str = "",
+    label_zh_prefix: str = "识别区域",
+    label_en_prefix: str = "Search region",
+) -> tuple[dict, ...]:
+    """Return four independently explained bounds for one prompt template.
+
+    ``key_prefix`` matches the config-key prefix of a merged task (for
+    example ``"Resolve "``), and the label prefixes keep the two prompt
+    regions distinguishable in the same settings panel.
+    """
     return (
         _field(
-            "Left", "识别区域左边界", "Search region left",
+            f"{key_prefix}Left", f"{label_zh_prefix}左边界", f"{label_en_prefix} left",
             tip_zh=f"识别{prompt_zh}图标时搜索区域的左边界（按游戏画面宽度取 0–1 比例）。",
             tip_en=f"Left edge of the search area for the {prompt_en} icon "
                    "(a 0–1 fraction of the game-frame width).",
         ),
         _field(
-            "Top", "识别区域上边界", "Search region top",
+            f"{key_prefix}Top", f"{label_zh_prefix}上边界", f"{label_en_prefix} top",
             tip_zh=f"识别{prompt_zh}图标时搜索区域的上边界（按游戏画面高度取 0–1 比例）。",
             tip_en=f"Top edge of the search area for the {prompt_en} icon "
                    "(a 0–1 fraction of the game-frame height).",
         ),
         _field(
-            "Right", "识别区域右边界", "Search region right",
+            f"{key_prefix}Right", f"{label_zh_prefix}右边界", f"{label_en_prefix} right",
             tip_zh=f"识别{prompt_zh}图标时搜索区域的右边界（按游戏画面宽度取 0–1 比例）。",
             tip_en=f"Right edge of the search area for the {prompt_en} icon "
                    "(a 0–1 fraction of the game-frame width).",
         ),
         _field(
-            "Bottom", "识别区域下边界", "Search region bottom",
+            f"{key_prefix}Bottom", f"{label_zh_prefix}下边界", f"{label_en_prefix} bottom",
             tip_zh=f"识别{prompt_zh}图标时搜索区域的下边界（按游戏画面高度取 0–1 比例）。",
             tip_en=f"Bottom edge of the search area for the {prompt_en} icon "
                    "(a 0–1 fraction of the game-frame height).",
@@ -138,47 +153,31 @@ _HOTEL_REWARD_OPTIONS = (
 
 
 TASK_SETTINGS: dict[str, dict] = {
+    # Auto Battle exposes only its three sub-feature switches on the Tasks page.
+    # Tuning options stay in default_config for compatibility and internal use,
+    # without surfacing every raw setting through the generic ConfigForm fallback.
     "AutoBattleTask": {
-        "summary_zh": "在开启游戏内简化战斗与进攻辅助后，自动锁定目标并按住左键连击。",
-        "summary_en": "With in-game simplified combat and offensive assistance enabled, auto-lock a target and hold left click to attack.",
+        "summary_zh": "在开启游戏内简化战斗与进攻辅助后，自动锁定目标并按住左键连击；识别到「化解」「闪避」提示时自动按对应按键。",
+        "summary_en": "With in-game simplified combat and offensive assistance enabled, auto-lock a target and hold left click to attack; resolve and dodge prompts are answered automatically.",
         "fields": (
             _field(
-                "Auto Lock", "自动锁定目标", "Auto-lock target", kind="bool",
-                tip_zh="进入新战斗时自动锁定目标。",
-                tip_en="Automatically locks a target when a new fight starts.",
+                "Auto Lock", "自动锁定敌人", "Auto-lock enemy", kind="bool", widget="switch",
+                tip_zh="进入新战斗时自动锁定敌人。",
+                tip_en="Automatically locks onto an enemy at the start of a new fight.",
             ),
             _field(
-                "Lock Button", "锁定按键", "Lock button", kind="enum", options=_LOCK_BUTTON_OPTIONS,
-                tip_zh="自动锁定时按下的鼠标按键。",
-                tip_en="Mouse button used for automatic target locking.",
+                "Auto Resolve", "自动化解", "Auto-resolve", kind="bool", widget="switch",
+                tip_zh="出现化解提示时自动按空格。",
+                tip_en="Automatically presses Space when a resolve prompt appears.",
             ),
             _field(
-                "Lock Threshold", "锁定识别阈值", "Lock match threshold",
-                minimum=0.30, maximum=0.99,
-                tip_zh="判定目标已经锁定的准星匹配阈值。",
-                tip_en="Reticle match threshold for checking whether a target is locked.",
-            ),
-            _field(
-                "Combat HUD Threshold", "战斗界面识别阈值", "Combat HUD threshold",
-                minimum=0.30, maximum=0.99,
-                tip_zh="识别战斗界面的图像匹配阈值。",
-                tip_en="Image-match threshold for detecting the combat HUD.",
-            ),
-            _field(
-                "HUD Loss Grace (s)", "战斗界面消失宽限（秒）", "Missing HUD grace (s)",
-                minimum=0, maximum=10, step=0.05,
-                tip_zh="战斗界面消失后，攻击按住状态继续保留的时长。",
-                tip_en="How long an attack hold is kept after the combat HUD disappears.",
-            ),
-            _field(
-                "Lock Session Gap (s)", "锁敌会话间隔（秒）", "Lock session gap (s)",
-                minimum=0, maximum=60, step=0.5, decimals=1,
-                tip_zh="没有战斗界面后，下一场战斗重新自动锁定的间隔时长。",
-                tip_en="Delay without the combat HUD before auto-locking again in the next fight.",
+                "Auto Dodge", "自动闪避", "Auto-dodge", kind="bool", widget="switch",
+                tip_zh="出现闪避提示时自动按闪避键。",
+                tip_en="Automatically presses the dodge key when a dodge prompt appears.",
             ),
         ),
-        "note_zh": "自动锁定后按住左键连击；识别阈值等高级参数通常保持默认即可。",
-        "note_en": "After locking, the task holds left click to attack. Advanced recognition values usually work best at their defaults.",
+        "note_zh": "",
+        "note_en": "",
     },
     "AutoCardGameTask": {
         "summary_zh": "自动进行红藤卡牌战役：按当前手牌选择出牌与弃牌，通关并继续推进。",
@@ -297,37 +296,6 @@ TASK_SETTINGS: dict[str, dict] = {
         "note_zh": "运行时会点击画面中的线索；请保持游戏在前台，不要同时操作键鼠。",
         "note_en": "This task clicks clues in the game frame. Keep the game in front and do not use the mouse or keyboard at the same time.",
     },
-    "AutoDodgeTask": {
-        "summary_zh": "出现闪避提示时自动按下闪避键，随后继续按住左键攻击。",
-        "summary_en": "Presses the dodge key automatically when the dodge prompt appears, then resumes holding left click to attack.",
-        "fields": (
-            _field(
-                "Dodge Key", "闪避按键", "Dodge key", kind="text",
-                tip_zh="触发闪避时按下的按键。",
-                tip_en="Key pressed to dodge.",
-            ),
-            _field(
-                "Key Hold (s)", "按住时长（秒）", "Key hold (s)", minimum=0, maximum=1, step=0.01,
-                tip_zh="每次按下闪避键后保持按住的时长。",
-                tip_en="How long the dodge key is held each time it is pressed.",
-            ),
-            *_region_fields("「Shift + 闪避」提示", "“Shift + dodge” prompt"),
-            _field(
-                "Match Threshold", "闪避提示识别阈值", "Dodge prompt threshold",
-                minimum=0.3, maximum=0.99,
-                tip_zh="识别「Shift + 闪避」提示图标的图像匹配阈值。",
-                tip_en="Image-match threshold for detecting the “Shift + dodge” prompt icon.",
-            ),
-            _field(
-                "Press Cooldown (s)", "按键冷却（秒）", "Press cooldown (s)",
-                minimum=0, maximum=10, step=0.1, decimals=1,
-                tip_zh="两次自动按下闪避键之间的最短间隔时长。",
-                tip_en="Minimum interval between automatic dodge-key presses.",
-            ),
-        ),
-        "note_zh": "识别到闪避提示后自动按键；这是默认开启的常驻任务，不需要时请在任务列表关闭。",
-        "note_en": "Presses the dodge key when the prompt appears. This is an always-on trigger enabled by default; switch it off in the task list when you do not need it.",
-    },
     "DailyAssistanceTask": {
         "summary_zh": "实验功能。小月卡与地产派遣需先手动进入对应页面，活跃度奖励从大世界启动。",
         "summary_en": "Experimental. Open the monthly card or dispatch page manually, or check activity rewards from the world.",
@@ -424,27 +392,6 @@ TASK_SETTINGS: dict[str, dict] = {
         ),
         "note_zh": "需要简体中文界面、16:9 前台游戏窗口并手动启动。只有游戏明确显示可识别的成功提示时才记为成功，其余结果会如实报告；奖励通过游戏内邮件发放。",
         "note_en": "Requires the Simplified Chinese UI, a 16:9 foreground game window, and a manual start. A result is successful only when the game shows a recognized success message; other outcomes are reported as-is. Rewards arrive by in-game mail.",
-    },
-    "AutoResolveTask": {
-        "summary_zh": "出现化解提示时自动按空格，随后继续按住左键攻击。",
-        "summary_en": "Presses Space automatically when the resolve prompt appears, then resumes holding left click to attack.",
-        "fields": (
-            *_region_fields("「化解」提示", "“Resolve” prompt"),
-            _field(
-                "Match Threshold", "化解提示识别阈值", "Resolve prompt threshold",
-                minimum=0.3, maximum=0.99,
-                tip_zh="识别「化解」提示图标的图像匹配阈值。",
-                tip_en="Image-match threshold for detecting the “Resolve” prompt icon.",
-            ),
-            _field(
-                "Click Cooldown (s)", "响应冷却（秒）", "Response cooldown (s)",
-                minimum=0, maximum=10, step=0.1, decimals=1,
-                tip_zh="两次自动按空格化解之间的最短间隔时长。",
-                tip_en="Minimum interval between automatic Space presses that resolve a prompt.",
-            ),
-        ),
-        "note_zh": "识别到需要化解的战斗提示后自动按空格化解；不会移动鼠标或发起点击。",
-        "note_en": "Automatically presses Space when a combat prompt requiring a resolve action appears; it does not move the mouse or click.",
     },
     "TaskProfileTask": {
         "summary_zh": "实验功能。按顺序运行已有任务，沿用各任务的领奖和消耗设置。",
@@ -577,6 +524,36 @@ class CompactTaskSettings(QWidget):
         for spec in self._schema["fields"]:
             key = spec["key"]
             kind = spec["kind"]
+            if kind == "bool" and spec.get("widget") == "switch":
+                # Sub-feature toggles mirror the kit Switch used by the
+                # framework's trigger enable control in the task header.
+                title = QLabel(self._label(spec), self)
+                title.setObjectName(self._object_name(key) + "Label")
+                widget = Switch(parent=self)
+                widget.setObjectName(self._object_name(key))
+                widget.setAccessibleName(self._label(spec))
+                widget.toggled.connect(
+                    lambda checked, key=key: self._commit(key, bool(checked))
+                )
+                title_row = QWidget(self)
+                title_row.setObjectName(self._object_name(key) + "LabelRow")
+                title_layout = QHBoxLayout(title_row)
+                title_layout.setContentsMargins(0, 0, 0, 0)
+                title_layout.setSpacing(5)
+                title_layout.addWidget(title)
+                tip = self._help_text(spec)
+                cue = HelpCue(title_row)
+                cue.setObjectName(self._object_name(key) + "Help")
+                cue.setToolTip(tip)
+                cue.setAccessibleName(tip)
+                cue.setVisible(bool(tip))
+                title_layout.addWidget(cue)
+                title_layout.addStretch(1)
+                cue.bind(title_row, title, widget)
+                title.setBuddy(widget)
+                form.addRow(title_row, widget)
+                self.controls[key] = widget
+                continue
             if kind == "bool":
                 widget = QCheckBox(self._label(spec), self)
                 widget.setObjectName(self._object_name(key))

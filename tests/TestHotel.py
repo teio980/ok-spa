@@ -2345,6 +2345,130 @@ class TestHotelEngine(unittest.TestCase):
         self.assertAlmostEqual(engine._door_gain, 3 / 88)
         self.assertIsNone(engine._door_turn_sample)
 
+    def test_blind_sweep_discards_first_steered_turn_sample(self):
+        _session, engine = self._room_engine(lambda frame: None)
+        with patch.object(
+            hotel_engine, "turn_view", side_effect=self.fake_turn,
+        ):
+            blind = hotel_engine.HotelAction(
+                "turn", "寻找战斗门", key=hotel_engine.SEEK_TURN,
+            )
+            self.assertIsNone(engine._execute(blind))
+            self.assertTrue(engine._door_turn_sample_tainted)
+            self.assertIsNone(engine._door_turn_sample)
+
+            # The frame after the sweep can show a large residual movement.
+            # Its first steered turn must be consumed as a warm-up, not as
+            # a gain sample.
+            view = room_view(1, 3, "I", doors=(1465,))
+            first = engine._next_action(view, view.frame)
+            self.assertEqual(first.step, vision.DOOR_TURN_PROBE_COUNTS)
+            engine._execute(first)
+            self.assertFalse(engine._door_turn_sample_tainted)
+            self.assertIsNone(engine._door_turn_sample)
+            self.assertIsNone(engine._door_gain)
+
+            # Once the contaminated turn has settled, regular proportional
+            # turns are sampled again from their freshly observed anchor.
+            second = engine._next_action(view, view.frame)
+            self.assertEqual(second.step, vision.DOOR_TURN_PROBE_COUNTS)
+            engine._execute(second)
+            self.assertEqual(
+                engine._door_turn_sample[:2],
+                (1465, vision.DOOR_TURN_PROBE_COUNTS),
+            )
+
+    def test_known_gain_refines_from_small_count_turn(self):
+        _session, engine = self._room_engine(lambda frame: None)
+        engine._door_gain = 0.6
+        engine._door_turn_sample = (1044, 44, 0.0)
+        # 44 counts is below the old 100-count cutoff.  The observed 26 px
+        # agrees with the prediction (26.4 px), so it is a valid refinement
+        # sample rather than something to throw away.
+        engine._learn_door_gain(1018, 1.0)
+        self.assertIsNone(engine._door_turn_sample)
+        self.assertAlmostEqual(
+            engine._door_gain,
+            0.6 * (1 - hotel_engine.DOOR_GAIN_SMOOTHING)
+            + (26 / 44) * hotel_engine.DOOR_GAIN_SMOOTHING,
+        )
+        self.assertEqual(engine._door_gain_dirty_samples, 0)
+
+    def test_inconsistent_gain_sample_never_overwrites_known_gain(self):
+        session, engine = self._room_engine(lambda frame: None)
+        engine._door_gain = 0.2
+        # An 8-count turn predicts 1.6 px but the badge moved 94 px, i.e. a
+        # measured gain of 11.75.  This is residual-camera movement, not
+        # sensitivity: reject it and preserve the known gain.
+        for consecutive in (1, 2):
+            engine._door_turn_sample = (1465, 8, 0.0)
+            engine._learn_door_gain(1371, 1.0)
+            self.assertAlmostEqual(engine._door_gain, 0.2)
+            self.assertEqual(
+                engine._door_gain_dirty_samples, consecutive,
+            )
+            self.assertIsNone(engine._door_turn_sample)
+        engine._door_turn_sample = (1465, 8, 0.0)
+        engine._learn_door_gain(1371, 1.0)
+        # After the bounded run of contradictions the estimate is retired
+        # and the normal unknown-gain probes recalibrate it.
+        self.assertIsNone(engine._door_gain)
+        self.assertEqual(engine._door_gain_dirty_samples, 0)
+        logs = "\n".join(session.logs)
+        self.assertIn("门牌增益脏样本", logs)
+        self.assertIn("作废增益并重新探针", logs)
+
+    def test_overestimated_gain_recovers_without_small_step_self_lock(self):
+        session = FakeSession()
+        turns = []
+        position = {"x": 1100}
+        true_gain = 0.15
+
+        def fake_turn(
+            task, session, guard, direction, feature="旅馆", step=None,
+        ):
+            guard()
+            turns.append((direction, step))
+            session.actions.append(("turn", direction))
+            if step is not None:
+                position["x"] -= round(step * true_gain)
+
+        def reader(frame):
+            if any(action[0] == "down" for action in session.actions):
+                return StubView(texts={vision.MODAL_TITLE: "客房寻珍"})
+            return room_view(1, 3, "I", doors=(position["x"],))
+
+        engine = HotelEngine(
+            session, reader=reader, hit_factory=lambda f: None,
+        )
+        engine.expected_tier = "I"
+        engine.register_sent = True
+        engine.last_progress = (1, 3)
+        engine.rooms = [(1, 3)]
+        # A stale gain 78x too high used to request tiny <100-count turns
+        # forever: their samples were discarded without ever lowering the
+        # estimate.  Dirty rejection must instead retire it, let the normal
+        # probes learn the real gain, and reach the door promptly.
+        engine._door_gain = 11.75
+        with patch.object(
+            hotel_engine, "turn_view", side_effect=fake_turn,
+        ):
+            result = engine.run()
+        self.assertFalse(result.ok)
+        self.assertIn("客房寻珍", result.message)
+        self.assertTrue(all(
+            step is not None and direction != "right"
+            for direction, step in turns
+        ), turns)
+        self.assertLessEqual(len(turns), 8, turns)
+        self.assertIsNotNone(engine._door_gain)
+        self.assertAlmostEqual(engine._door_gain, true_gain, delta=0.05)
+        self.assertIn("门牌增益脏样本", "\n".join(session.logs))
+        self.assertIn("作废增益并重新探针", "\n".join(session.logs))
+        self.assertTrue(any(
+            action == ("down", "w") for action in session.actions
+        ), turns)
+
     def test_conflicting_room_counter_stops(self):
         session = FakeSession()
 

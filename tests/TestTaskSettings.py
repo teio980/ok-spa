@@ -24,6 +24,20 @@ class TestTaskSettingsPanel(unittest.TestCase):
             task = task_class(Mock(), None)
             public_keys = {key for key in task.default_config if not key.startswith('_')}
             panel_keys = {field['key'] for field in schema['fields']}
+            if name == 'AutoBattleTask':
+                # Auto Battle exposes only the three sub-feature switches; its
+                # tuning options stay internal and configurable.
+                self.assertEqual(
+                    panel_keys, {'Auto Lock', 'Auto Resolve', 'Auto Dodge'})
+                self.assertEqual(
+                    [field['key'] for field in schema['fields']],
+                    ['Auto Lock', 'Auto Resolve', 'Auto Dodge'])
+                self.assertTrue(
+                    all(field['kind'] == 'bool' and field.get('widget') == 'switch'
+                        for field in schema['fields']))
+                self.assertLess(panel_keys, public_keys)
+                self.assertTrue(public_keys, 'internal options must stay configurable')
+                continue
             self.assertEqual(panel_keys, public_keys, name)
 
         from src.daily_training_panel import DailyTrainingOptions
@@ -118,7 +132,7 @@ class TestTaskSettingsPanel(unittest.TestCase):
             import os
             from types import SimpleNamespace
             from PySide6.QtCore import QCoreApplication, Qt
-            from PySide6.QtWidgets import QApplication
+            from PySide6.QtWidgets import QApplication, QLabel
 
             os.environ['QT_QPA_PLATFORM'] = 'offscreen'
             app = QApplication.instance() or QApplication([])
@@ -198,9 +212,9 @@ class TestTaskSettingsPanel(unittest.TestCase):
             # not the generic technical ConfigForm.
             assert set(TASK_SETTINGS) == {
                 'AutoBattleTask', 'AutoCardGameTask', 'AutoCoffeeTask',
-                'AutoCollectCluesTask', 'AutoDodgeTask', 'AutoEstateTask',
+                'AutoCollectCluesTask', 'AutoEstateTask',
                 'AutoHotelTask', 'AutoLoginTask', 'AutoRedeemCodeTask',
-                'AutoResolveTask', 'AutoSkipStoryTask',
+                'AutoSkipStoryTask',
                 'TaskProfileTask',
                 'DailyAssistanceTask',
             }
@@ -268,61 +282,99 @@ class TestTaskSettingsPanel(unittest.TestCase):
                     panel.update_config()
                     task.config.reset_to_default()
 
-            # Editing refreshes the Reset button; confirming restores both the
-            # config and every compact control. Cancelling keeps the edit.
-            battle = make_task('AutoBattleTask', defaults_for(TASK_SETTINGS['AutoBattleTask']))
+            # Auto Battle's settings tab exposes only its three sub-feature
+            # switches, drawn with the same kit Switch as the standard trigger
+            # enable control in the task header. Tuning rows stay hidden.
+            battle = make_task('AutoBattleTask', {
+                'Auto Lock': True, 'Auto Resolve': True, 'Auto Dodge': True,
+                'Dodge Key': 'shift',
+            })
+            enable_calls = []
+
+            def fake_enable():
+                enable_calls.append('enable')
+                battle.enabled = True
+                battle.config['_enabled'] = True
+
+            def fake_disable():
+                enable_calls.append('disable')
+                battle.enabled = False
+                battle.config['_enabled'] = False
+
+            battle.enable = fake_enable
+            battle.disable = fake_disable
             detail = tasks_page.TaskDetail()
-            detail.show_task(battle, False)
+            detail.show_task(battle, True)
             panel = detail.task_settings
             assert type(panel) is CompactTaskSettings
             assert panel.parent() is detail.form_scroll.viewport()
             assert panel.objectName() == 'scrollContents'
             assert detail.form is None
+            from ok.ui.qt.kit.switch import Switch
+            assert list(panel.controls) == ['Auto Lock', 'Auto Resolve', 'Auto Dodge']
+            for key in ('Auto Lock', 'Auto Resolve', 'Auto Dodge'):
+                assert type(panel.controls[key]) is Switch, (key, type(panel.controls[key]))
+                assert panel.controls[key].isChecked() is True
+                assert panel.controls[key].parent() is panel
+            assert panel.findChild(QLabel, 'taskSetting_auto_lockLabel').text() == '自动锁定敌人'
+            assert panel.findChild(QLabel, 'taskSetting_auto_resolveLabel').text() == '自动化解'
+            assert panel.findChild(QLabel, 'taskSetting_auto_dodgeLabel').text() == '自动闪避'
+            cues = panel.findChildren(HelpCue)
+            assert len(cues) == 3
+            assert {cue.objectName(): cue.toolTip() for cue in cues} == {
+                'taskSetting_auto_lockHelp': '进入新战斗时自动锁定敌人。',
+                'taskSetting_auto_resolveHelp': '出现化解提示时自动按空格。',
+                'taskSetting_auto_dodgeHelp': '出现闪避提示时自动按闪避键。',
+            }
+            assert panel.note_label.isHidden()
             assert detail.description_label.text() == TASK_SETTINGS['AutoBattleTask']['summary_zh']
             assert not detail.description_label.isHidden()
-            assert panel.note_label.isHidden()
-            assert detail.title_label.toolTip() == ''
             assert detail.reset_button.isHidden()
-            lock = panel.controls['Auto Lock']
+            assert isinstance(detail.trigger_switch, Switch)
+            assert not detail.trigger_switch.isHidden()
+            assert detail.trigger_switch.isChecked() is False
+            visible_switches = [w for w in detail.findChildren(Switch) if not w.isHidden()]
+            assert visible_switches == [
+                detail.trigger_switch,
+                panel.controls['Auto Lock'],
+                panel.controls['Auto Resolve'],
+                panel.controls['Auto Dodge'],
+            ], visible_switches
             controller = app._ok_spa_hover_help
             assert controller._resolve(detail.title_label) is None
-            assert controller._resolve(lock) is None
-            assert lock.toolTip() == ''
-            lock_help = next(
-                field['tip_zh'] for field in TASK_SETTINGS['AutoBattleTask']['fields']
-                if field['key'] == 'Auto Lock'
-            )
-            lock_cue = detail.findChild(HelpCue, 'taskSetting_auto_lockHelp')
-            assert lock_cue is not None and lock_cue.toolTip() == lock_help
-            assert controller._resolve(lock_cue)[0] is lock_cue
-            lock.setChecked(False)
+            resolved = controller._resolve(panel.findChild(HelpCue, 'taskSetting_auto_lockHelp'))
+            assert resolved is not None and resolved[1] == '进入新战斗时自动锁定敌人。'
+            value_changes = []
+            panel.value_changed.connect(lambda: value_changes.append(True))
+            panel.controls['Auto Lock'].setChecked(False)
             assert battle.config['Auto Lock'] is False
-            assert not detail.reset_button.isHidden(), 'compact edits must expose Reset'
-            old_confirm = polish._confirm_dialog
-            polish._confirm_dialog = lambda *args: False
-            detail.reset_config()
-            assert battle.config['Auto Lock'] is False
-            polish._confirm_dialog = lambda *args: True
-            try:
-                detail.reset_config()
-            finally:
-                polish._confirm_dialog = old_confirm
+            assert value_changes == [True]
+            panel.controls['Auto Resolve'].setChecked(False)
+            panel.controls['Auto Dodge'].setChecked(False)
+            assert battle.config['Auto Resolve'] is False
+            assert battle.config['Auto Dodge'] is False
+            assert len(value_changes) == 3
+            assert battle.config['Dodge Key'] == 'shift'
+            panel.update_config()
+            assert panel.controls['Auto Lock'].isChecked() is False
+            panel.controls['Auto Lock'].setChecked(True)
             assert battle.config['Auto Lock'] is True
-            assert panel.controls['Auto Lock'].isChecked()
+            panel.controls['Auto Resolve'].setChecked(True)
+            panel.controls['Auto Dodge'].setChecked(True)
+            assert battle.config['Auto Resolve'] is True
+            assert battle.config['Auto Dodge'] is True
+            panel.value_changed.disconnect()
+            detail.trigger_switch.setChecked(True)
+            import time
+            deadline = time.monotonic() + 2
+            while not enable_calls and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert enable_calls == ['enable'], enable_calls
+            assert battle.enabled is True
+            detail.trigger_switch.setChecked(False)
+            assert enable_calls == ['enable', 'disable'], enable_calls
+            assert battle.enabled is False
             assert detail.reset_button.isHidden()
-
-            # Invalid keyboard names are rejected through the task itself.
-            dodge = make_task('AutoDodgeTask', defaults_for(TASK_SETTINGS['AutoDodgeTask']))
-            dodge.validate_config = lambda key, value: 'Unsupported key' if value == 'bad' else None
-            dodge_panel = create_task_settings_panel(dodge)
-            key_edit = dodge_panel.controls['Dodge Key']
-            key_edit.setText('bad')
-            key_edit.editingFinished.emit()
-            assert dodge.config['Dodge Key'] == 'shift'
-            assert key_edit.text() == 'shift'
-            key_edit.setText('ctrl')
-            key_edit.editingFinished.emit()
-            assert dodge.config['Dodge Key'] == 'ctrl'
 
             # Clearing the selected task must not keep a deleted old panel alive;
             # reopening and falling back to a custom task both keep working.

@@ -65,8 +65,8 @@ ACTIONS: tuple[KeyAction, ...] = (
     ),
     KeyAction(
         "dodge", "shift", "闪避（历练战斗）", "Dodge (training combat)",
-        "内置历练战斗响应闪避提示时使用；自动闪避触发任务仍使用它自己的 Dodge Key。",
-        "Used by the built-in training combat for dodge prompts; the Auto Dodge trigger keeps its own Dodge Key setting.",
+        "内置历练战斗响应闪避提示时使用；自动战斗任务中的闪避按键（Dodge Key）仍单独设置。",
+        "Used by the built-in training combat for dodge prompts; the dodge prompt option in Auto Battle keeps its own Dodge Key setting.",
     ),
     KeyAction(
         "ultimate", "q", "终结技", "Ultimate",

@@ -34,6 +34,22 @@ _FIELD_ZH = {
     "Combat HUD Threshold": "战斗界面阈值",
     "HUD Loss Grace": "战斗界面消失宽限",
     "Lock Session Gap": "锁定会话间隔",
+    "Auto Resolve": "自动化解",
+    "Resolve Left": "化解识别区域左边界",
+    "Resolve Right": "化解识别区域右边界",
+    "Resolve Top": "化解识别区域上边界",
+    "Resolve Bottom": "化解识别区域下边界",
+    "Resolve Match Threshold": "化解提示识别阈值",
+    "Resolve Cooldown": "化解响应冷却",
+    "Auto Dodge": "自动闪避",
+    "Dodge Key": "闪避按键",
+    "Dodge Key Hold": "闪避按住时长",
+    "Dodge Left": "闪避识别区域左边界",
+    "Dodge Right": "闪避识别区域右边界",
+    "Dodge Top": "闪避识别区域上边界",
+    "Dodge Bottom": "闪避识别区域下边界",
+    "Dodge Match Threshold": "闪避提示识别阈值",
+    "Dodge Cooldown": "闪避响应冷却",
     "Navigation Timeout (s)": "导航超时（秒）",
     "Step Timeout (s)": "每步超时（秒）",
     "Loading Timeout (s)": "加载超时（秒）",
@@ -232,6 +248,10 @@ _rule(
     r"(?P<high>-?\d+(?:\.\d+)?)(?P<seconds> seconds)?\.",
     lambda m: f"{_field_zh(m['field'])}必须在 {m['low']} 到 {m['high']}"
     f"{' 秒' if m['seconds'] else ' '}之间。",
+)
+_rule(
+    r"(?P<first>.+?) must be smaller than (?P<second>.+?)\.",
+    lambda m: f"{_field_zh(m['first'])}必须小于{_field_zh(m['second'])}。",
 )
 _rule(
     r"(?P<field>.+?) must be true or false\.",

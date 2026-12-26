@@ -164,11 +164,22 @@ DOOR_GAIN_MIN = 0.03
 DOOR_GAIN_MAX = 100.0
 DOOR_GAIN_SMOOTHING = 0.5
 DOOR_TURN_SAMPLE_SECONDS = 6.0
-DOOR_TURN_SAMPLE_MIN_COUNTS = 100
-DOOR_TURN_SAMPLE_MIN_PIXELS = 6
 # Initial short probes intentionally move only a little at low sensitivity;
 # accumulate several of them until the displacement is large enough to read.
 DOOR_PROBE_MIN_PIXELS = 2.0
+# A known gain still has to accept small turns: near the aim point, or on a
+# high-DPI mouse, a perfectly useful proportional turn can be only a few
+# mouse counts.  Once a displacement is readable, compare it with what the
+# current gain predicts.  OCR coordinates are integers, so a few pixels of
+# shortfall are tolerated; gross disagreement is a dirty sample (residual
+# sweep inertia, a misread badge, or a gain that has become unusable).
+DOOR_GAIN_DIRTY_FACTOR = 4.0
+DOOR_GAIN_DIRTY_RATIO = 0.75
+DOOR_GAIN_DIRTY_PIXELS = 4.0
+# Never write a dirty measurement as the gain.  If several consecutive
+# samples cannot be explained by the current gain, discard the gain instead
+# and fall back to the short probes so the camera can re-measure from scratch.
+DOOR_GAIN_DIRTY_LIMIT = 3
 
 
 @dataclass(frozen=True)
@@ -371,6 +382,8 @@ class HotelEngine:
         self._door_gain = None
         self._door_turn_sample = None
         self._door_turn_sample_source = None
+        self._door_turn_sample_tainted = False
+        self._door_gain_dirty_samples = 0
         self._fifth_waypoint_x = None
         self._fifth_waypoint_seen_at = None
 
@@ -710,8 +723,13 @@ class HotelEngine:
                 return self._stop("旅馆转向方向缺失，已停止")
             if action.step is None:
                 # A blind sweep changes the view without a known start/end
-                # position, so it cannot be used as a gain sample.
+                # position, so it cannot be used as a gain sample.  Its
+                # camera inertia also outlives the action, so the first
+                # steered turn observed afterwards must not calibrate gain.
                 self._door_turn_sample = None
+                self._door_turn_sample_source = None
+                self._door_turn_sample_tainted = True
+                self._door_gain_dirty_samples = 0
             turn_view(
                 self.task, self.session, self.guard, action.key,
                 feature="旅馆", step=action.step,
@@ -726,8 +744,24 @@ class HotelEngine:
         )
         if kind == "turn" and action.step is not None and anchor_x is not None:
             source = "fifth" if action.anchor_x is not None else "door"
-            pending = self._door_turn_sample
-            if pending is not None and self._door_turn_sample_source == source:
+            if self._door_turn_sample_tainted:
+                # The frame after a blind sweep still carries the sweep's
+                # residual motion, so its tiny displacement says nothing
+                # about sensitivity (it used to produce gains near 40).
+                # Throw this first steered sample away; later turns are
+                # measured from their own observed anchor.
+                self._door_turn_sample_tainted = False
+                self._door_turn_sample = None
+                self._door_turn_sample_source = None
+                self._log(
+                    f"DEBUG盲扫后首个转向样本丢弃 计数={action.step} "
+                    f"锚点x={anchor_x}"
+                )
+            elif (
+                self._door_turn_sample is not None
+                and self._door_turn_sample_source == source
+            ):
+                pending = self._door_turn_sample
                 # The badge can blink out for a frame after a turn.  If the
                 # memory fallback sends another turn before it reappears, keep
                 # accumulating counts from the last observed badge position.
@@ -1370,8 +1404,10 @@ class HotelEngine:
         With no gain yet, the vision layer sends short probes.  Their motion
         can be only a pixel or two at low sensitivity, so keep the original
         badge position and let ``_execute`` add the next probe's counts until
-        the displacement is measurable.  After the gain is known, a normal
-        proportional turn is big enough to refine it directly.
+        the displacement is measurable.  Once the gain is known, small-count
+        turns are valid samples too and are accumulated in the same way.
+        Each readable sample is checked against the current gain's
+        prediction before it may refine the gain.
         """
         sample = self._door_turn_sample
         if sample is None:
@@ -1394,36 +1430,65 @@ class HotelEngine:
             self._door_turn_sample = None
             return
         known_gain = self._door_gain is not None
-        min_pixels = (
-            DOOR_TURN_SAMPLE_MIN_PIXELS
-            if known_gain else DOOR_PROBE_MIN_PIXELS
-        )
+        min_pixels = DOOR_PROBE_MIN_PIXELS
         if abs(delta) < min_pixels:
             # Keep the reference x and accumulated counts for the next probe.
             return
-        if known_gain and abs(step) < DOOR_TURN_SAMPLE_MIN_COUNTS:
-            self._door_turn_sample = None
-            return
         measured = abs(delta) / abs(step)
-        if measured > DOOR_GAIN_MAX:
-            self._door_turn_sample = None
-            return
-        if measured < DOOR_GAIN_MIN:
-            # At very low sensitivity the first accumulated probe crossing
-            # two pixels can still understate the true gain.  Keep the sample
-            # so a few more probes produce a more precise ratio; once a gain
-            # is known, reject noisy tiny movements instead.
-            if known_gain:
-                self._door_turn_sample = None
-            return
         self._door_turn_sample = None
-        if self._door_gain is None:
+        self._door_turn_sample_source = None
+        if not known_gain:
+            if measured > DOOR_GAIN_MAX:
+                return
+            if measured < DOOR_GAIN_MIN:
+                # At very low sensitivity the first accumulated probe
+                # crossing two pixels can still understate the true gain.
+                # Keep the sample so more probes produce a more precise
+                # ratio.
+                self._door_turn_sample = sample
+                self._door_turn_sample_source = source
+                return
             self._door_gain = measured
-        else:
-            self._door_gain = (
-                self._door_gain * (1.0 - DOOR_GAIN_SMOOTHING)
-                + measured * DOOR_GAIN_SMOOTHING
+            self._door_gain_dirty_samples = 0
+            return
+        gain = self._door_gain
+        predicted = abs(step) * gain
+        observed = abs(delta)
+        dirty = (
+            measured > DOOR_GAIN_MAX
+            or observed > predicted * DOOR_GAIN_DIRTY_FACTOR
+            or predicted - observed > max(
+                DOOR_GAIN_DIRTY_PIXELS,
+                predicted * DOOR_GAIN_DIRTY_RATIO,
             )
+        )
+        if dirty:
+            self._door_gain_dirty_samples += 1
+            self._log(
+                f"DEBUG门牌增益脏样本 锚点x={before_x} x={x} 计数={step} "
+                f"位移={delta} 预测={predicted:.2f} "
+                f"增益={gain:.4f} 测量={measured:.4f} "
+                f"连续={self._door_gain_dirty_samples}"
+            )
+            if self._door_gain_dirty_samples >= DOOR_GAIN_DIRTY_LIMIT:
+                self._door_gain = None
+                self._door_gain_dirty_samples = 0
+                self._door_turn_sample = None
+                self._door_turn_sample_source = None
+                self._log(
+                    f"DEBUG门牌增益连续 {DOOR_GAIN_DIRTY_LIMIT} 次与预测"
+                    "不符，作废增益并重新探针"
+                )
+            return
+        # A readable sample that agrees with the prediction breaks any run of
+        # consecutive contradictions, even if it is too small to refine gain.
+        self._door_gain_dirty_samples = 0
+        if measured < DOOR_GAIN_MIN:
+            return
+        self._door_gain = (
+            gain * (1.0 - DOOR_GAIN_SMOOTHING)
+            + measured * DOOR_GAIN_SMOOTHING
+        )
 
     def _door_action(
         self, x: int, *, approaching: bool, supply: bool = False,

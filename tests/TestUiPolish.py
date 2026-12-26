@@ -165,6 +165,16 @@ class TestUiPolishHelpers(unittest.TestCase):
         with self.assertRaises(KeyError):
             task_icon('not-an-artwork')
 
+    def test_every_builtin_task_uses_its_own_icon(self):
+        import importlib
+        from unittest.mock import Mock
+
+        for class_name, key in TASK_ICON_KEYS.items():
+            with self.subTest(task=class_name):
+                task_class = getattr(importlib.import_module('src.tasks.' + class_name), class_name)
+                task = task_class(Mock(), None)
+                self.assertEqual(task.icon, task_icon(key))
+
 
 class TestUiPolishWidgets(unittest.TestCase):
     def test_install_binds_pages_and_reset_is_dirty_gated_and_confirmed(self):

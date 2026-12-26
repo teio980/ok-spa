@@ -35,7 +35,7 @@ class TaskProfileTask(ForegroundGuard, MyBaseTask):
         super().__init__(*args, **kwargs)
         self.name = "Task Profiles"
         self.description = "Experimental. Enter task names separated by commas. Check interrupted steps before skipping."
-        self.icon = task_icon("daily")
+        self.icon = task_icon("profile")
         self.default_config.update({
             "Selected Profile": "A", "Plan A": "estate,daily",
             "Plan B": "training,redvine", "Profile Action": "Off",

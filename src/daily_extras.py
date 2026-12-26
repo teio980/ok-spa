@@ -144,6 +144,10 @@ class DailyExtrasRunner(DailyRewardsRunner):
             image = self._capture()
             if detect(image) is not None:
                 return
+            if self._dismiss_blocking_dialog(image) is not None:
+                unknown_since = None
+                missing_menu_since = None
+                continue
             now = self._clock()
             if self.reader.scene(image) == "got":
                 self._dismiss_got()

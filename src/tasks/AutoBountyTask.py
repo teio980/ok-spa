@@ -18,7 +18,7 @@ class AutoBountyTask(ForegroundGuard, MyBaseTask):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.icon = task_icon("battle")
+        self.icon = task_icon("bounty")
         self.name = "Auto Bounty"
         self.description = (
             "Manual, foreground-only bounty assistant for the Simplified Chinese "
